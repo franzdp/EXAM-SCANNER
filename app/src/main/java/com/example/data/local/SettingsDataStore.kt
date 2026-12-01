@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppSettings
+import com.example.data.model.ClassSectionConfig
 import com.example.data.model.DefaultSubjects
 import com.example.data.model.ScanSensitivity
 import com.example.data.model.SheetLayoutType
@@ -37,12 +38,17 @@ class SettingsDataStore(private val context: Context) {
         val SCAN_SENSITIVITY = stringPreferencesKey("scan_sensitivity")
         val PASSING_THRESHOLD = floatPreferencesKey("passing_threshold")
         val CUSTOM_SUBJECTS = stringPreferencesKey("custom_subjects")
+        val CLASS_SECTIONS = stringPreferencesKey("class_sections")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         val subjects = prefs[Keys.CUSTOM_SUBJECTS]?.let { raw ->
             runCatching { json.decodeFromString<List<SubjectConfig>>(raw) }.getOrNull()
         }?.takeIf { it.isNotEmpty() } ?: DefaultSubjects.list
+
+        val classSections = prefs[Keys.CLASS_SECTIONS]?.let { raw ->
+            runCatching { json.decodeFromString<List<ClassSectionConfig>>(raw) }.getOrNull()
+        } ?: emptyList()
 
         val layout = prefs[Keys.DEFAULT_LAYOUT]?.let { raw ->
             runCatching { SheetLayoutType.valueOf(raw) }.getOrNull()
@@ -63,7 +69,8 @@ class SettingsDataStore(private val context: Context) {
             defaultLayoutType = layout,
             scanSensitivity = sensitivity,
             passingThresholdPercent = (prefs[Keys.PASSING_THRESHOLD] ?: 75f).coerceIn(10f, 100f),
-            customSubjects = subjects
+            customSubjects = subjects,
+            classSections = classSections
         )
     }
 
@@ -82,6 +89,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SCAN_SENSITIVITY] = settings.scanSensitivity.name
             prefs[Keys.PASSING_THRESHOLD] = settings.passingThresholdPercent.coerceIn(10f, 100f)
             prefs[Keys.CUSTOM_SUBJECTS] = json.encodeToString(settings.customSubjects)
+            prefs[Keys.CLASS_SECTIONS] = json.encodeToString(settings.classSections)
         }
     }
 

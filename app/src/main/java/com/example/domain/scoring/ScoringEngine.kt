@@ -7,6 +7,7 @@ import com.example.data.model.DetectedItemAnswer
 import com.example.data.model.ItemAnalysisStat
 import com.example.data.model.ItemCheckStatus
 import com.example.data.model.ItemComparison
+import com.example.data.model.ItemDifficultyLevel
 import com.example.data.model.QuestionType
 import com.example.data.model.ReviewReason
 import com.example.data.model.ScoreBreakdown
@@ -121,21 +122,51 @@ object ScoringEngine {
 
         val decodedByResult = results.map { decodeDetectedAnswers(it.detectedAnswersJson).associateBy { d -> d.itemNumber } }
 
+        val mcqLabels = listOf("A", "B", "C", "D", "E").take(exam.mcqChoicesCount.coerceIn(3, 5))
+        val tfLabels = listOf("T", "F")
+
         val itemStats = (1..exam.totalItems).map { itemNo ->
             val qType = if (itemNo <= exam.mcqCount) QuestionType.MCQ else QuestionType.TRUE_FALSE
             val expected = answerKey[itemNo]?.trim()?.uppercase(Locale.US).orEmpty()
             var cCount = 0
             var iCount = 0
             var uCount = 0
+            val countsMap = linkedMapOf<String, Int>()
+            (if (qType == QuestionType.MCQ) mcqLabels else tfLabels).forEach { countsMap[it] = 0 }
+
             decodedByResult.forEach { map ->
                 val ans = map[itemNo]?.selectedAnswer?.trim()?.uppercase(Locale.US)
+                if (!ans.isNullOrEmpty()) {
+                    countsMap[ans] = (countsMap[ans] ?: 0) + 1
+                }
                 when {
                     ans.isNullOrEmpty() -> uCount++
                     expected.isNotEmpty() && ans == expected -> cCount++
                     else -> iCount++
                 }
             }
+
             val rate = if (completedCount > 0) (cCount.toFloat() / completedCount.toFloat()) * 100f else 0f
+            val distractorEntry = countsMap.entries
+                .filter { (choice, count) -> count > 0 && choice != expected }
+                .maxByOrNull { it.value }
+            val commonDistractor = if (distractorEntry != null) {
+                "${distractorEntry.key} (${distractorEntry.value})"
+            } else "—"
+
+            val difficulty = when {
+                completedCount == 0 -> ItemDifficultyLevel.NO_DATA
+                rate >= 75f -> ItemDifficultyLevel.MASTERED
+                rate >= 50f -> ItemDifficultyLevel.MODERATE
+                else -> ItemDifficultyLevel.NEEDS_RETEACHING
+            }
+            val remarks = when (difficulty) {
+                ItemDifficultyLevel.MASTERED -> "Mastered"
+                ItemDifficultyLevel.MODERATE -> "Moderate"
+                ItemDifficultyLevel.NEEDS_RETEACHING -> "Needs Reteaching"
+                ItemDifficultyLevel.NO_DATA -> "Pending Scans"
+            }
+
             ItemAnalysisStat(
                 itemNumber = itemNo,
                 questionType = qType,
@@ -144,7 +175,11 @@ object ScoringEngine {
                 incorrectCount = iCount,
                 unansweredCount = uCount,
                 totalResponses = completedCount,
-                correctRatePercent = rate
+                correctRatePercent = rate,
+                optionCounts = countsMap.toMap(),
+                mostCommonDistractor = commonDistractor,
+                difficultyLevel = difficulty,
+                remarks = remarks
             )
         }
 

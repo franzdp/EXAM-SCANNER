@@ -11,6 +11,7 @@ import com.example.data.local.LearnerEntity
 import com.example.data.local.ScanResultEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.model.AppSettings
+import com.example.data.model.ClassSectionConfig
 import com.example.data.model.DetectedItemAnswer
 import com.example.data.model.ExamType
 import com.example.data.model.GradeLevel
@@ -68,6 +69,7 @@ class ExamRepository(
     val settingsFlow: Flow<AppSettings> = settingsDataStore.settingsFlow
     val allExamsFlow: Flow<List<ExamEntity>> = examDao.observeAllExams()
     val allLearnersFlow: Flow<List<LearnerEntity>> = learnerDao.observeAllLearners()
+    val allSheetsFlow: Flow<List<AnswerSheetEntity>> = sheetDao.observeAllSheets()
     val allKeysFlow: Flow<List<AnswerKeyEntity>> = keyDao.observeAllKeys()
     val allScanResultsFlow: Flow<List<ScanResultEntity>> = scanDao.observeAllScanResults()
     val recentLogsFlow: Flow<List<AuditLogEntity>> = auditDao.observeRecentLogs()
@@ -116,7 +118,7 @@ class ExamRepository(
             layoutType = layoutType.name,
             examDateMillis = examDateMillis
         )
-        return db.withTransaction {
+        val createdId = db.withTransaction {
             val id = examDao.insertExam(entity)
             auditDao.insertLog(
                 AuditLogEntity(
@@ -128,6 +130,59 @@ class ExamRepository(
             )
             id
         }
+        if (entity.section.isNotBlank()) {
+            addClassSection(entity.gradeLevelCode, entity.section)
+        }
+        return createdId
+    }
+
+    suspend fun updateExam(
+        examId: Long,
+        schoolName: String,
+        teacherName: String,
+        subjectName: String,
+        subjectCode: String,
+        gradeLevel: GradeLevel,
+        section: String,
+        termLabel: String,
+        examType: ExamType,
+        mcqCount: Int,
+        mcqChoicesCount: Int,
+        tfCount: Int,
+        layoutType: SheetLayoutType
+    ): ExamEntity? {
+        val existing = examDao.getExamById(examId) ?: return null
+        val total = mcqCount + tfCount
+        val updated = existing.copy(
+            schoolName = schoolName.trim(),
+            teacherName = teacherName.trim(),
+            subjectName = subjectName.trim(),
+            subjectCode = subjectCode.trim().uppercase(Locale.US),
+            gradeLevelCode = gradeLevel.code,
+            section = section.trim(),
+            termLabel = termLabel.trim(),
+            examTypeCode = examType.code,
+            mcqCount = mcqCount,
+            mcqChoicesCount = mcqChoicesCount.coerceIn(3, 5),
+            tfCount = tfCount,
+            totalItems = total,
+            layoutType = layoutType.name
+        )
+        db.withTransaction {
+            examDao.updateExam(updated)
+            auditDao.insertLog(
+                AuditLogEntity(
+                    examId = updated.id,
+                    eventType = "EXAM_UPDATED",
+                    summary = "Updated ${updated.subjectName} (${gradeLevel.displayName}${if (updated.section.isNotBlank()) " - ${updated.section}" else ""} ${updated.termLabel} ${updated.examTypeCode})",
+                    details = "Teacher: ${updated.teacherName.ifBlank { "—" }} • MCQ: $mcqCount ($mcqChoicesCount choices), T/F: $tfCount, Total: $total items"
+                )
+            )
+        }
+        if (updated.section.isNotBlank()) {
+            addClassSection(updated.gradeLevelCode, updated.section)
+        }
+        return updated
     }
 
     suspend fun updateExamTeacherName(examId: Long, teacherName: String): ExamEntity? {
@@ -141,14 +196,45 @@ class ExamRepository(
         examDao.deleteExamById(examId)
     }
 
+    suspend fun addClassSection(gradeLevelCode: String, sectionName: String) {
+        val cleanSection = sectionName.trim()
+        if (cleanSection.isBlank()) return
+        val current = settingsDataStore.getCurrentSettings()
+        val exists = current.classSections.any {
+            it.gradeLevelCode == gradeLevelCode && it.sectionName.equals(cleanSection, ignoreCase = true)
+        }
+        if (!exists) {
+            settingsDataStore.updateSettings(
+                current.copy(
+                    classSections = current.classSections + ClassSectionConfig(gradeLevelCode, cleanSection)
+                )
+            )
+        }
+    }
+
+    suspend fun removeClassSection(gradeLevelCode: String, sectionName: String) {
+        val cleanSection = sectionName.trim()
+        val current = settingsDataStore.getCurrentSettings()
+        val updated = current.classSections.filterNot {
+            it.gradeLevelCode == gradeLevelCode && it.sectionName.equals(cleanSection, ignoreCase = true)
+        }
+        if (updated.size != current.classSections.size) {
+            settingsDataStore.updateSettings(current.copy(classSections = updated))
+        }
+    }
+
     // Learner CRUD
     suspend fun addOrUpdateLearner(learner: LearnerEntity): Long {
-        return if (learner.id == 0L) {
+        val id = if (learner.id == 0L) {
             learnerDao.insertLearner(learner)
         } else {
             learnerDao.updateLearner(learner)
             learner.id
         }
+        if (learner.section.isNotBlank()) {
+            addClassSection(learner.gradeLevelCode, learner.section)
+        }
+        return id
     }
 
     suspend fun importLearners(learners: List<LearnerEntity>): Int {
@@ -163,6 +249,10 @@ class ExamRepository(
         }
         if (uniqueToInsert.isNotEmpty()) {
             learnerDao.insertLearners(uniqueToInsert)
+            uniqueToInsert
+                .mapNotNull { l -> l.section.trim().takeIf { it.isNotBlank() }?.let { l.gradeLevelCode to it } }
+                .distinct()
+                .forEach { (gCode, sec) -> addClassSection(gCode, sec) }
         }
         return uniqueToInsert.size
     }
@@ -179,7 +269,7 @@ class ExamRepository(
         entries: List<com.example.domain.export.ExcelWorkbookCodec.ParsedLearnerFormRow>
     ): Pair<List<LearnerEntity>, Map<Long, Int>> {
         if (entries.isEmpty()) return emptyList<LearnerEntity>() to emptyMap()
-        return db.withTransaction {
+        val result = db.withTransaction {
             val allExisting = learnerDao.getAllLearnersOnce().toMutableList()
             val byKey = allExisting.associateBy {
                 "${it.fullName.trim().lowercase(Locale.US)}|${it.gradeLevelCode}|${it.section.trim().lowercase(Locale.US)}"
@@ -212,6 +302,11 @@ class ExamRepository(
             }
             resolvedLearners.distinctBy { it.id } to preferredSeqByLearnerId
         }
+        result.first
+            .mapNotNull { l -> l.section.trim().takeIf { it.isNotBlank() }?.let { l.gradeLevelCode to it } }
+            .distinct()
+            .forEach { (gCode, sec) -> addClassSection(gCode, sec) }
+        return result
     }
 
     /**
@@ -250,7 +345,14 @@ class ExamRepository(
                     val already = existingByLearnerId[learner.id]
                     if (already != null) {
                         // Rule 4: Each learner has only one active answer sheet code per examination.
-                        activeLearnerSheets.add(already)
+                        val freshGradeSec = "${GradeLevel.fromCode(learner.gradeLevelCode).displayName}${if (learner.section.isNotBlank()) " - ${learner.section}" else ""}"
+                        val synced = if (already.learnerNameSnapshot != learner.fullName || already.gradeSectionSnapshot != freshGradeSec) {
+                            already.copy(
+                                learnerNameSnapshot = learner.fullName,
+                                gradeSectionSnapshot = freshGradeSec
+                            ).also { sheetDao.upsertSheet(it) }
+                        } else already
+                        activeLearnerSheets.add(synced)
                     } else {
                         val preferred = preferredSequenceByLearnerId[learner.id]
                         var usedSeq = preferred ?: nextSeq

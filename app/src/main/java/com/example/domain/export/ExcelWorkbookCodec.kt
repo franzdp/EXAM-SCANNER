@@ -49,16 +49,20 @@ object ExcelWorkbookCodec {
         context: Context,
         exam: ExamEntity,
         existingLearners: List<LearnerEntity> = emptyList(),
-        totalRows: Int = 50
+        totalRows: Int = 50,
+        targetGradeCode: String = exam.gradeLevelCode,
+        targetSection: String = exam.section
     ): File {
         val dir = File(context.filesDir, "exports").apply { mkdirs() }
         val safeTerm = SheetCodeGenerator.resolveTermCode(exam.termLabel)
+        val cleanSection = targetSection.trim()
+        val safeSec = if (cleanSection.isNotBlank()) "_${cleanSection.replace(Regex("[^A-Za-z0-9_-]"), "_")}" else ""
         val file = File(
             dir,
-            "LearnerForm_${exam.subjectCode}_G${exam.gradeLevelCode}_${safeTerm}${exam.examTypeCode}.xlsx"
+            "LearnerForm_${exam.subjectCode}_G${targetGradeCode}${safeSec}_${safeTerm}${exam.examTypeCode}.xlsx"
         )
 
-        val grade = GradeLevel.fromCode(exam.gradeLevelCode)
+        val grade = GradeLevel.fromCode(targetGradeCode)
         val examType = ExamType.fromCode(exam.examTypeCode)
         val sampleCode = SheetCodeGenerator.generateLearnerSheetCode(
             subjectCode = exam.subjectCode,
@@ -71,13 +75,16 @@ object ExcelWorkbookCodec {
 
         val rows = mutableListOf<List<String>>()
         rows.add(listOf("BAGACAY ELEMENTARY SCHOOL - EDITABLE LEARNER ENCODING FORM", "", "", "", "", ""))
-        rows.add(listOf("School Name", exam.schoolName, "Teacher Name", exam.teacherName.ifBlank { "Teacher" }, "", ""))
+        rows.add(listOf("School Name", exam.schoolName, "Teacher Name", exam.teacherName.ifBlank { "Teacher" }, "Section", cleanSection.ifBlank { "All Sections" }))
         rows.add(listOf("Subject", exam.subjectName, "Grade Level", grade.displayName, "Term & Type", "${exam.termLabel} - ${examType.displayName}"))
         rows.add(listOf("Code Format", "${codePrefix}_NNN (Example: $sampleCode)", "Instructions", "Encode Complete Name & Section next to each Unique Number (001, 002...). Upload back into the app.", "", ""))
         rows.add(emptyList())
         rows.add(listOf("Unique Number", "Unique Sheet Code", "Complete Name", "Grade Level", "Section", "Learner ID (Optional)"))
 
-        val matchingLearners = existingLearners.filter { it.gradeLevelCode == exam.gradeLevelCode }
+        val matchingLearners = existingLearners.filter { l ->
+            l.gradeLevelCode == targetGradeCode &&
+                (cleanSection.isBlank() || l.section.equals(cleanSection, ignoreCase = true))
+        }
         val finalRowCount = maxOf(totalRows, matchingLearners.size + 10)
         for (i in 1..finalRowCount) {
             val numStr = String.format(Locale.US, "%03d", i)
@@ -95,7 +102,7 @@ object ExcelWorkbookCodec {
                     codeStr,
                     learner?.fullName.orEmpty(),
                     learner?.let { GradeLevel.fromCode(it.gradeLevelCode).displayName } ?: grade.displayName,
-                    learner?.section ?: exam.section,
+                    learner?.section ?: cleanSection,
                     learner?.learnerNumberId.orEmpty()
                 )
             )
@@ -169,6 +176,100 @@ object ExcelWorkbookCodec {
         return outFile
     }
 
+    fun exportItemAnalysisXlsx(
+        context: Context,
+        exam: ExamEntity,
+        analytics: ClassAnalyticsSummary
+    ): File {
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val safeSubject = exam.subjectCode.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val outFile = File(dir, "ItemAnalysis_${safeSubject}_G${exam.gradeLevelCode}_${exam.examTypeCode}.xlsx")
+
+        val gradeName = GradeLevel.fromCode(exam.gradeLevelCode).displayName
+        val examTypeName = ExamType.fromCode(exam.examTypeCode).displayName
+        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(exam.examDateMillis))
+
+        val mastered = analytics.itemStats.count {
+            it.difficultyLevel == com.example.data.model.ItemDifficultyLevel.MASTERED
+        }
+        val moderate = analytics.itemStats.count {
+            it.difficultyLevel == com.example.data.model.ItemDifficultyLevel.MODERATE
+        }
+        val reteaching = analytics.itemStats.count {
+            it.difficultyLevel == com.example.data.model.ItemDifficultyLevel.NEEDS_RETEACHING
+        }
+
+        val itemRows = mutableListOf<List<String>>()
+        itemRows.add(listOf(exam.schoolName.uppercase(Locale.US), "PER-EXAM ITEM ANALYSIS REPORT", "", "", "", "", "", "", "", ""))
+        itemRows.add(listOf("Subject", exam.subjectName, "Grade & Section", "$gradeName ${exam.section}".trim(), "Term & Type", "${exam.termLabel} - $examTypeName", "Teacher", exam.teacherName.ifBlank { "—" }, "Date", dateStr))
+        itemRows.add(listOf("Total Items", exam.totalItems.toString(), "Examinees", analytics.completedCount.toString(), "Class MPS", ScoringEngine.formatPercent(analytics.classAveragePercent), "Mastered (75%+)", mastered.toString(), "Reteach (<50%)", reteaching.toString()))
+        itemRows.add(listOf("Moderate (50-74%)", moderate.toString()))
+        itemRows.add(emptyList())
+        itemRows.add(
+            listOf(
+                "Item #",
+                "Type",
+                "Answer Key",
+                "Correct",
+                "Incorrect",
+                "Unanswered",
+                "Total Responses",
+                "% Correct",
+                "Choice Breakdown",
+                "Common Wrong Choice",
+                "Remarks"
+            )
+        )
+
+        analytics.itemStats.forEach { st ->
+            val breakdown = st.optionCounts.entries.joinToString(", ") { "${it.key}:${it.value}" }
+            itemRows.add(
+                listOf(
+                    st.itemNumber.toString(),
+                    if (st.questionType == com.example.data.model.QuestionType.MCQ) "MCQ" else "T/F",
+                    st.correctAnswer.ifEmpty { "—" },
+                    st.correctCount.toString(),
+                    st.incorrectCount.toString(),
+                    st.unansweredCount.toString(),
+                    st.totalResponses.toString(),
+                    if (st.totalResponses > 0) ScoringEngine.formatPercent(st.correctRatePercent) else "—",
+                    breakdown,
+                    st.mostCommonDistractor.ifBlank { "—" },
+                    st.remarks
+                )
+            )
+        }
+
+        val priorityRows = mutableListOf<List<String>>()
+        priorityRows.add(listOf("Priority Items Requiring Review or Reteaching (Sorted Lowest % First)"))
+        priorityRows.add(listOf("Item #", "Type", "Key", "% Correct", "Correct / Total", "Common Wrong Choice", "Remarks"))
+        analytics.itemStats
+            .filter { it.totalResponses > 0 && it.correctRatePercent < 75f }
+            .sortedBy { it.correctRatePercent }
+            .forEach { st ->
+                priorityRows.add(
+                    listOf(
+                        st.itemNumber.toString(),
+                        if (st.questionType == com.example.data.model.QuestionType.MCQ) "MCQ" else "T/F",
+                        st.correctAnswer.ifEmpty { "—" },
+                        ScoringEngine.formatPercent(st.correctRatePercent),
+                        "${st.correctCount}/${st.totalResponses}",
+                        st.mostCommonDistractor.ifBlank { "—" },
+                        st.remarks
+                    )
+                )
+            }
+
+        writeXlsxFile(
+            outFile = outFile,
+            sheets = listOf(
+                ExcelSheetData("Item Analysis", itemRows),
+                ExcelSheetData("Priority Items", priorityRows)
+            )
+        )
+        return outFile
+    }
+
     fun exportAllRecordsXlsx(
         context: Context,
         exams: List<ExamEntity>,
@@ -204,6 +305,104 @@ object ExcelWorkbookCodec {
             )
         }
         writeXlsxFile(outFile, listOf(ExcelSheetData("All Examination Records", rows)))
+        return outFile
+    }
+
+    fun exportClassRecordBookXlsx(
+        context: Context,
+        schoolName: String,
+        gradeLevel: GradeLevel,
+        sectionName: String,
+        learners: List<LearnerEntity>,
+        exams: List<ExamEntity>,
+        results: List<ScanResultEntity>,
+        passingThresholdPercent: Float
+    ): File {
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val safeSection = sectionName.ifBlank { "AllSections" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val outFile = File(dir, "ClassRecord_G${gradeLevel.code}_${safeSection}.xlsx")
+
+        val classLabel = if (sectionName.isNotBlank()) "${gradeLevel.displayName} - $sectionName" else "${gradeLevel.displayName} (All Sections)"
+        val classAverage = if (results.isNotEmpty()) results.map { it.percentage }.average().toFloat() else 0f
+
+        val matrixRows = mutableListOf<List<String>>()
+        matrixRows.add(listOf(schoolName.uppercase(Locale.US), "CLASS RECORD", classLabel))
+        matrixRows.add(
+            listOf(
+                "Total Learners", learners.size.toString(),
+                "Examinations", exams.size.toString(),
+                "Sheets Scanned", results.size.toString(),
+                "Class Average", ScoringEngine.formatPercent(classAverage)
+            )
+        )
+        matrixRows.add(emptyList())
+
+        val header = mutableListOf("No.", "Complete Name", "Section", "Learner ID")
+        exams.forEach { ex ->
+            header.add("${ex.subjectCode} ${ex.termLabel} ${ex.examTypeCode} (/${ex.totalItems})")
+        }
+        header.addAll(listOf("Exams Taken", "Average %", "Remarks"))
+        matrixRows.add(header)
+
+        val resultByExamAndLearner = results
+            .filter { it.learnerId != null }
+            .associateBy { it.examId to it.learnerId!! }
+
+        learners.sortedBy { it.fullName.lowercase(Locale.US) }.forEachIndexed { idx, learner ->
+            val row = mutableListOf(
+                (idx + 1).toString(),
+                learner.fullName,
+                learner.section.ifBlank { "—" },
+                learner.learnerNumberId.ifBlank { "—" }
+            )
+            val learnerScores = mutableListOf<Float>()
+            exams.forEach { ex ->
+                val res = resultByExamAndLearner[ex.id to learner.id]
+                if (res != null) {
+                    row.add("${res.correctCount}/${res.totalItems} (${ScoringEngine.formatPercent(res.percentage)})")
+                    learnerScores.add(res.percentage)
+                } else {
+                    row.add("—")
+                }
+            }
+            val avg = if (learnerScores.isNotEmpty()) learnerScores.average().toFloat() else null
+            val remarks = when {
+                avg == null -> "Pending"
+                avg >= passingThresholdPercent -> "Passed"
+                else -> "Needs Support"
+            }
+            row.add(learnerScores.size.toString())
+            row.add(if (avg != null) ScoringEngine.formatPercent(avg) else "—")
+            row.add(remarks)
+            matrixRows.add(row)
+        }
+
+        val scanRows = mutableListOf<List<String>>()
+        scanRows.add(listOf("Subject", "Term & Type", "Teacher", "Sheet Code", "Learner Name", "Score", "Total", "Percentage"))
+        val examById = exams.associateBy { it.id }
+        results.forEach { res ->
+            val ex = examById[res.examId]
+            scanRows.add(
+                listOf(
+                    ex?.subjectName.orEmpty(),
+                    ex?.let { "${it.termLabel} ${it.examTypeCode}" }.orEmpty(),
+                    ex?.teacherName.orEmpty(),
+                    res.sheetCode,
+                    res.learnerName,
+                    res.correctCount.toString(),
+                    res.totalItems.toString(),
+                    ScoringEngine.formatPercent(res.percentage)
+                )
+            )
+        }
+
+        writeXlsxFile(
+            outFile = outFile,
+            sheets = listOf(
+                ExcelSheetData("Class Record", matrixRows),
+                ExcelSheetData("Scanned Scores", scanRows)
+            )
+        )
         return outFile
     }
 

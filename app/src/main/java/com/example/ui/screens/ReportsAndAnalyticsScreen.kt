@@ -39,11 +39,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,11 +59,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ExamEntity
 import com.example.data.model.GradeLevel
+import com.example.data.model.ItemDifficultyLevel
+import com.example.data.model.QuestionType
 import com.example.domain.export.ExcelWorkbookCodec
 import com.example.domain.export.PdfReportGenerator
 import com.example.domain.export.ShareAndPrintHelper
@@ -71,6 +76,7 @@ import com.example.ui.components.SchoolTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.ErrorCrimson
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
 import com.example.ui.viewmodel.MainViewModel
@@ -94,6 +100,8 @@ fun ReportsAndAnalyticsScreen(
 
     var selectedExam by remember { mutableStateOf<ExamEntity?>(null) }
     var examExpanded by remember { mutableStateOf(false) }
+    var difficultyFilter by remember { mutableStateOf<ItemDifficultyLevel?>(null) }
+    var generatedItemAnalysisPdf by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(exams, initialExamId) {
         if (selectedExam == null && exams.isNotEmpty()) {
@@ -146,7 +154,7 @@ fun ReportsAndAnalyticsScreen(
         topBar = {
             SchoolTopBar(
                 title = "Score Reports & Analytics",
-                subtitle = "PDF, Excel, Print, Share & Item Analysis",
+                subtitle = "PDF, Excel, Print, Share & Per-Exam Item Analysis",
                 onBack = onBack
             )
         }
@@ -181,6 +189,14 @@ fun ReportsAndAnalyticsScreen(
                     )
                 }
 
+                val masteredCount = analytics.itemStats.count { it.difficultyLevel == ItemDifficultyLevel.MASTERED }
+                val moderateCount = analytics.itemStats.count { it.difficultyLevel == ItemDifficultyLevel.MODERATE }
+                val reteachingCount = analytics.itemStats.count { it.difficultyLevel == ItemDifficultyLevel.NEEDS_RETEACHING }
+                val filteredItemStats = remember(analytics.itemStats, difficultyFilter) {
+                    if (difficultyFilter == null) analytics.itemStats
+                    else analytics.itemStats.filter { it.difficultyLevel == difficultyFilter }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -212,6 +228,8 @@ fun ReportsAndAnalyticsScreen(
                                         text = { Text("${ex.subjectName} • ${GradeLevel.fromCode(ex.gradeLevelCode).displayName} • ${ex.termLabel} ${ex.examTypeCode}") },
                                         onClick = {
                                             selectedExam = ex
+                                            generatedItemAnalysisPdf = null
+                                            difficultyFilter = null
                                             examExpanded = false
                                         }
                                     )
@@ -249,7 +267,7 @@ fun ReportsAndAnalyticsScreen(
                     item {
                         SectionHeader(
                             title = "Export & Share Class Report",
-                            subtitle = "Download, print, or share directly via Messenger and other apps"
+                            subtitle = "Download, print, or share consolidated scores via Messenger and other apps"
                         )
                         Spacer(Modifier.height(6.dp))
                         FlowRow(
@@ -377,18 +395,132 @@ fun ReportsAndAnalyticsScreen(
                         }
                     }
 
-                    // Item-level Performance Analysis
+                    // Per-Exam Item Analysis & Report Generation
                     item {
                         SectionHeader(
-                            title = "Item Analysis (Difficulty Check)",
-                            subtitle = "Shows % of learners who answered each item correctly"
+                            title = "Per-Exam Item Analysis Report",
+                            subtitle = "Difficulty index, option distribution, common wrong choices & mastery status"
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AnalyticsBox("Mastered (75%+)", "$masteredCount", SchoolGreen, Modifier.weight(1f))
+                            AnalyticsBox("Moderate (50–74%)", "$moderateCount", AccentAmber, Modifier.weight(1f))
+                            AnalyticsBox("Reteach (<50%)", "$reteachingCount", ErrorCrimson, Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val pdf = withContext(Dispatchers.IO) {
+                                            PdfReportGenerator.generateItemAnalysisReportPdf(context, currentExam, analytics)
+                                        }
+                                        generatedItemAnalysisPdf = pdf
+                                        Toast.makeText(context, "Item Analysis Report PDF generated.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
+                                modifier = Modifier.testTag("generate_item_analysis_pdf_button")
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Generate Item Analysis PDF")
+                            }
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val file = withContext(Dispatchers.IO) {
+                                            ExcelWorkbookCodec.exportItemAnalysisXlsx(context, currentExam, analytics)
+                                        }
+                                        pendingSaveFile = file
+                                        saveExcelLauncher.launch(file.name)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                                modifier = Modifier.testTag("save_item_analysis_excel_button")
+                            ) {
+                                Icon(Icons.Default.TableChart, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Item Analysis Excel")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val file = withContext(Dispatchers.IO) {
+                                            ExcelWorkbookCodec.exportItemAnalysisXlsx(context, currentExam, analytics)
+                                        }
+                                        ShareAndPrintHelper.shareFile(
+                                            context,
+                                            file,
+                                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            "Share Item Analysis Excel"
+                                        )
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Share Excel")
+                            }
+                        }
                     }
-                    items(analytics.itemStats, key = { it.itemNumber }) { stat ->
-                        val barColor = when {
-                            stat.correctRatePercent >= 75f -> SchoolGreen
-                            stat.correctRatePercent >= 50f -> AccentAmber
-                            else -> ErrorCrimson
+
+                    generatedItemAnalysisPdf?.let { pdfFile ->
+                        item {
+                            PdfActionCard(
+                                title = "Item Analysis Report PDF",
+                                subtitle = pdfFile.name,
+                                onOpen = { ShareAndPrintHelper.openFile(context, pdfFile, "application/pdf") },
+                                onSave = {
+                                    pendingSaveFile = pdfFile
+                                    savePdfLauncher.launch(pdfFile.name)
+                                },
+                                onPrint = { ShareAndPrintHelper.printPdfFile(context, pdfFile, pdfFile.nameWithoutExtension) },
+                                onShare = { ShareAndPrintHelper.shareFile(context, pdfFile, "application/pdf", "Share Item Analysis PDF") }
+                            )
+                        }
+                    }
+
+                    item {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = difficultyFilter == null,
+                                onClick = { difficultyFilter = null },
+                                label = { Text("All Items (${analytics.itemStats.size})") }
+                            )
+                            FilterChip(
+                                selected = difficultyFilter == ItemDifficultyLevel.NEEDS_RETEACHING,
+                                onClick = { difficultyFilter = ItemDifficultyLevel.NEEDS_RETEACHING },
+                                label = { Text("Needs Reteaching ($reteachingCount)") }
+                            )
+                            FilterChip(
+                                selected = difficultyFilter == ItemDifficultyLevel.MODERATE,
+                                onClick = { difficultyFilter = ItemDifficultyLevel.MODERATE },
+                                label = { Text("Moderate ($moderateCount)") }
+                            )
+                            FilterChip(
+                                selected = difficultyFilter == ItemDifficultyLevel.MASTERED,
+                                onClick = { difficultyFilter = ItemDifficultyLevel.MASTERED },
+                                label = { Text("Mastered ($masteredCount)") }
+                            )
+                        }
+                    }
+
+                    items(filteredItemStats, key = { it.itemNumber }) { stat ->
+                        val barColor = when (stat.difficultyLevel) {
+                            ItemDifficultyLevel.MASTERED -> SchoolGreen
+                            ItemDifficultyLevel.MODERATE -> AccentAmber
+                            ItemDifficultyLevel.NEEDS_RETEACHING -> ErrorCrimson
+                            ItemDifficultyLevel.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -397,24 +529,51 @@ fun ReportsAndAnalyticsScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val typeTag = if (stat.questionType == QuestionType.MCQ) "MCQ" else "T/F"
+                                    Text(
+                                        "Item #${stat.itemNumber} ($typeTag • Key: ${stat.correctAnswer.ifEmpty { "—" }})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = barColor.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = stat.remarks,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = barColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        "Item #${stat.itemNumber} (Key: ${stat.correctAnswer.ifEmpty { "—" }})",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
+                                        "${stat.correctCount} correct • ${stat.incorrectCount} wrong • ${stat.unansweredCount} blank",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        "${stat.correctCount} correct • ${stat.incorrectCount} wrong (${ScoringEngine.formatPercent(stat.correctRatePercent)})",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        if (stat.totalResponses > 0) ScoringEngine.formatPercent(stat.correctRatePercent) else "—",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
                                         color = barColor
                                     )
                                 }
+
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -428,6 +587,38 @@ fun ReportsAndAnalyticsScreen(
                                             .fillMaxHeight()
                                             .background(barColor)
                                     )
+                                }
+
+                                if (stat.optionCounts.isNotEmpty() && stat.totalResponses > 0) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        stat.optionCounts.forEach { (choice, count) ->
+                                            val isKey = choice == stat.correctAnswer
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (isKey) SchoolGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant
+                                            ) {
+                                                Text(
+                                                    text = "$choice: $count",
+                                                    fontFamily = MonoFontFamily,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isKey) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isKey) SchoolGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        if (stat.mostCommonDistractor.isNotBlank() && stat.mostCommonDistractor != "—") {
+                                            Text(
+                                                text = "Common wrong: ${stat.mostCommonDistractor}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ErrorCrimson,
+                                                modifier = Modifier.align(Alignment.CenterVertically)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

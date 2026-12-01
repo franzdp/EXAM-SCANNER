@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,22 +26,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AssignmentTurnedIn
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -52,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -63,10 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.AuditLogEntity
-import com.example.ui.components.DashboardActionTile
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.StatSummaryCard
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
@@ -79,13 +75,10 @@ import java.util.Locale
 @Composable
 fun DashboardScreen(
     viewModel: MainViewModel,
-    onCreateExam: () -> Unit,
-    onGenerateSheets: () -> Unit,
-    onScanSheets: () -> Unit,
-    onAnswerKeys: () -> Unit,
+    onExaminations: () -> Unit,
     onLearners: () -> Unit,
-    onRecords: () -> Unit,
-    onReports: () -> Unit,
+    onScanSheets: () -> Unit,
+    onClassRecords: () -> Unit,
     onSettings: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -107,7 +100,7 @@ fun DashboardScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 960.dp),
+                    .widthIn(max = 920.dp),
                 contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
@@ -116,7 +109,7 @@ fun DashboardScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(232.dp)
+                            .height(228.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_school_hero_banner),
@@ -131,12 +124,11 @@ fun DashboardScreen(
                                     Brush.verticalGradient(
                                         colors = listOf(
                                             NavyPrimary.copy(alpha = 0.88f),
-                                            NavyPrimary.copy(alpha = 0.95f)
+                                            NavyPrimary.copy(alpha = 0.96f)
                                         )
                                     )
                                 )
                         )
-                        // Subtle decorative school logo watermark on right edge
                         Image(
                             painter = painterResource(id = R.drawable.img_bagacay_crest),
                             contentDescription = null,
@@ -150,16 +142,30 @@ fun DashboardScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 20.dp),
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                IconButton(
+                                    onClick = onSettings,
+                                    modifier = Modifier.testTag("settings_icon_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Settings and Backup",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Surface(
-                                    modifier = Modifier.size(72.dp),
+                                    modifier = Modifier.size(70.dp),
                                     shape = CircleShape,
                                     color = Color.White,
                                     border = BorderStroke(2.dp, Color.White)
@@ -226,177 +232,154 @@ fun DashboardScreen(
                     }
                 }
 
-                // Live Statistics
+                // Frontpage Core Cards (Examinations, Class, Sheets Scanned, Completed Exam, Class Records)
                 item {
                     Column(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        SectionHeader(
-                            title = "Overview Statistics",
-                            subtitle = "Live records saved on this device"
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StatSummaryCard(
-                                label = "Examinations",
-                                value = stats.totalExams.toString(),
-                                icon = Icons.Default.Description,
-                                accentColor = NavyPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StatSummaryCard(
-                                label = "Learners",
-                                value = stats.totalLearners.toString(),
-                                icon = Icons.Default.Groups,
-                                accentColor = SchoolGreen,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StatSummaryCard(
-                                label = "Sheets Scanned",
-                                value = stats.totalScannedSheets.toString(),
-                                icon = Icons.Default.QrCodeScanner,
-                                accentColor = AccentAmber,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StatSummaryCard(
-                                label = "Completed Exams",
-                                value = stats.totalCompletedExams.toString(),
-                                icon = Icons.Default.AssignmentTurnedIn,
-                                accentColor = SchoolGreen,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // 8 Primary Modules
-                item {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SectionHeader(
-                            title = "Examination Workspace",
-                            subtitle = "Select a module to begin"
-                        )
-
-                        val tiles = listOf(
-                            TileSpec(
-                                "Create New Examination",
-                                "Configure subject, grade, MCQ & T/F items",
-                                Icons.Default.AddCircle,
-                                NavyPrimary,
-                                "tile_create_exam",
-                                onCreateExam
-                            ),
-                            TileSpec(
-                                "Generate Answer Sheets",
-                                "Printable A4 PDFs with unique codes & AS_KEY",
-                                Icons.Default.Print,
-                                SchoolGreen,
-                                "tile_generate_sheets",
-                                onGenerateSheets
-                            ),
-                            TileSpec(
-                                "Scan Answer Sheets",
-                                "Camera OMR individual & batch sheet reader",
-                                Icons.Default.CameraAlt,
-                                NavyPrimary,
-                                "tile_scan_sheets",
-                                onScanSheets
-                            ),
-                            TileSpec(
-                                "Answer Key Management",
-                                "Encode or scan AS_KEY, revisions & rescoring",
-                                Icons.Default.Key,
-                                SchoolGreen,
-                                "tile_answer_keys",
-                                onAnswerKeys
-                            ),
-                            TileSpec(
-                                "Learner Management",
-                                "Manage roster, sections & CSV/Excel import",
-                                Icons.Default.School,
-                                NavyPrimary,
-                                "tile_learners",
-                                onLearners
-                            ),
-                            TileSpec(
-                                "Examination Records",
-                                "Browse by Subject, Grade, Term & Exam Type",
-                                Icons.Default.FolderOpen,
-                                SchoolGreen,
-                                "tile_records",
-                                onRecords
-                            ),
-                            TileSpec(
-                                "Generate Score Reports",
-                                "Individual & Class PDF/Excel + Item Analysis",
-                                Icons.Default.Analytics,
-                                NavyPrimary,
-                                "tile_reports",
-                                onReports
-                            ),
-                            TileSpec(
-                                "Settings and Backup",
-                                "School info, sensitivity, backup & restore",
-                                Icons.Default.Settings,
-                                SchoolGreen,
-                                "tile_settings",
-                                onSettings
-                            )
-                        )
-
-                        val columns = if (isWide) 4 else 2
-                        tiles.chunked(columns).forEach { rowTiles ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowTiles.forEach { spec ->
-                                    DashboardActionTile(
-                                        title = spec.title,
-                                        subtitle = spec.subtitle,
-                                        icon = spec.icon,
-                                        accentColor = spec.color,
-                                        testTag = spec.tag,
-                                        onClick = spec.onClick,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(columns - rowTiles.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                        val rowSpacing = Arrangement.spacedBy(10.dp)
+                        if (isWide) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
+                                FrontpageModuleCard(
+                                    title = "Examinations",
+                                    subtitle = "Create, update, request & scan",
+                                    count = stats.totalExams.toString(),
+                                    icon = Icons.Default.Description,
+                                    accentColor = NavyPrimary,
+                                    onClick = onExaminations,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_examinations")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Class",
+                                    subtitle = "Grade levels, sections & #001 learners",
+                                    count = stats.totalLearners.toString(),
+                                    icon = Icons.Default.Groups,
+                                    accentColor = SchoolGreen,
+                                    onClick = onLearners,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_class")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Sheets Scanned",
+                                    subtitle = "Open OMR camera scanner",
+                                    count = stats.totalScannedSheets.toString(),
+                                    icon = Icons.Default.QrCodeScanner,
+                                    accentColor = AccentAmber,
+                                    onClick = onScanSheets,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_sheets_scanned")
+                                )
                             }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
+                                FrontpageModuleCard(
+                                    title = "Completed Exam",
+                                    subtitle = "Examinations with scanned scores",
+                                    count = stats.totalCompletedExams.toString(),
+                                    icon = Icons.Default.AssignmentTurnedIn,
+                                    accentColor = SchoolGreen,
+                                    onClick = onExaminations,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_completed_exam")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Class Records",
+                                    subtitle = "Auto-updating section gradebooks",
+                                    count = stats.totalClassRecords.toString(),
+                                    icon = Icons.Default.MenuBook,
+                                    accentColor = NavyPrimary,
+                                    onClick = onClassRecords,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_class_records")
+                                )
+                            }
+                        } else {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
+                                FrontpageModuleCard(
+                                    title = "Examinations",
+                                    subtitle = "Update, request & scan",
+                                    count = stats.totalExams.toString(),
+                                    icon = Icons.Default.Description,
+                                    accentColor = NavyPrimary,
+                                    onClick = onExaminations,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_examinations")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Class",
+                                    subtitle = "Grades, sections & #001",
+                                    count = stats.totalLearners.toString(),
+                                    icon = Icons.Default.Groups,
+                                    accentColor = SchoolGreen,
+                                    onClick = onLearners,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_class")
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
+                                FrontpageModuleCard(
+                                    title = "Sheets Scanned",
+                                    subtitle = "Tap to scan sheets",
+                                    count = stats.totalScannedSheets.toString(),
+                                    icon = Icons.Default.QrCodeScanner,
+                                    accentColor = AccentAmber,
+                                    onClick = onScanSheets,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_sheets_scanned")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Completed Exam",
+                                    subtitle = "Checked examinations",
+                                    count = stats.totalCompletedExams.toString(),
+                                    icon = Icons.Default.AssignmentTurnedIn,
+                                    accentColor = SchoolGreen,
+                                    onClick = onExaminations,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_completed_exam")
+                                )
+                            }
+                            FrontpageModuleCard(
+                                title = "Class Records",
+                                subtitle = "Auto-updating class gradebooks per Grade Level & Section",
+                                count = stats.totalClassRecords.toString(),
+                                icon = Icons.Default.MenuBook,
+                                accentColor = NavyPrimary,
+                                onClick = onClassRecords,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("card_class_records")
+                            )
                         }
                     }
                 }
 
-                // Recent Examination Activities
+                // Recent Activities
                 item {
                     Column(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         SectionHeader(
-                            title = "Recent Examination Activities",
-                            subtitle = "Automatic audit log of creations, scans, and key updates"
+                            title = "Recent Activities",
+                            subtitle = "Automatically updates from examinations, scans & answer keys"
                         )
                         if (recentLogs.isEmpty()) {
                             EmptyStateCard(
                                 icon = Icons.Default.History,
-                                title = "No Examination Activity Yet",
-                                message = "Create your first examination or register learners to begin generating and scanning answer sheets.",
-                                actionLabel = "Create First Examination",
-                                onAction = onCreateExam
+                                title = "No Recent Activity Yet",
+                                message = "Tap Examinations to create an exam, or tap Class to register grade levels, sections, and learners.",
+                                actionLabel = "Open Examinations",
+                                onAction = onExaminations
                             )
                         }
                     }
@@ -454,14 +437,86 @@ fun DashboardScreen(
     }
 }
 
-private data class TileSpec(
-    val title: String,
-    val subtitle: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val color: Color,
-    val tag: String,
-    val onClick: () -> Unit
-)
+@Composable
+private fun FrontpageModuleCard(
+    title: String,
+    subtitle: String,
+    count: String,
+    icon: ImageVector,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Text(
+                    text = count,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun ActivityLogRow(

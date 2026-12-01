@@ -250,4 +250,107 @@ class OmrAndScoringTest {
         )
         assertNull(noMismatch)
     }
+
+    @Test
+    fun `item analysis computes option counts, common distractor, mastery remarks, and generates Excel report`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val exam = ExamEntity(
+            id = 33L,
+            examUuid = "uuid-33",
+            schoolName = "BAGACAY ELEMENTARY SCHOOL",
+            teacherName = "Teacher Elena",
+            subjectName = "Mathematics",
+            subjectCode = "MAT",
+            gradeLevelCode = "5",
+            section = "Rizal",
+            termLabel = "Term 1",
+            examTypeCode = "ST2",
+            mcqCount = 2,
+            mcqChoicesCount = 4,
+            tfCount = 1,
+            totalItems = 3,
+            layoutType = "STANDARD",
+            examDateMillis = 1_700_000_000_000L
+        )
+        val key = mapOf(1 to "A", 2 to "B", 3 to "T")
+        val scan1 = com.example.data.local.ScanResultEntity(
+            examId = 33L,
+            sheetCode = "MAT5_T1ST2_001",
+            learnerName = "Learner 1",
+            gradeSection = "Grade 5 - Rizal",
+            correctCount = 2,
+            incorrectCount = 1,
+            unansweredCount = 0,
+            needsReviewCount = 0,
+            totalItems = 3,
+            percentage = 66.67f,
+            keyVersionUsed = 1,
+            originalCorrectCount = 2,
+            originalPercentage = 66.67f,
+            originalKeyVersion = 1,
+            detectedAnswersJson = ScoringEngine.encodeDetectedAnswers(
+                listOf(
+                    DetectedItemAnswer(1, QuestionType.MCQ, "A"),
+                    DetectedItemAnswer(2, QuestionType.MCQ, "C"),
+                    DetectedItemAnswer(3, QuestionType.TRUE_FALSE, "T")
+                )
+            )
+        )
+        val scan2 = scan1.copy(
+            sheetCode = "MAT5_T1ST2_002",
+            learnerName = "Learner 2",
+            correctCount = 1,
+            incorrectCount = 2,
+            percentage = 33.33f,
+            detectedAnswersJson = ScoringEngine.encodeDetectedAnswers(
+                listOf(
+                    DetectedItemAnswer(1, QuestionType.MCQ, "A"),
+                    DetectedItemAnswer(2, QuestionType.MCQ, "C"),
+                    DetectedItemAnswer(3, QuestionType.TRUE_FALSE, "F")
+                )
+            )
+        )
+
+        val summary = ScoringEngine.computeClassAnalytics(
+            exam = exam,
+            answerKey = key,
+            results = listOf(scan1, scan2),
+            totalAssignedSheets = 2,
+            passingThresholdPercent = 75f
+        )
+
+        assertEquals(3, summary.itemStats.size)
+        val item1 = summary.itemStats[0]
+        val item2 = summary.itemStats[1]
+        val item3 = summary.itemStats[2]
+
+        assertEquals(100f, item1.correctRatePercent, 0.01f)
+        assertEquals(com.example.data.model.ItemDifficultyLevel.MASTERED, item1.difficultyLevel)
+        assertEquals(0f, item2.correctRatePercent, 0.01f)
+        assertEquals(com.example.data.model.ItemDifficultyLevel.NEEDS_RETEACHING, item2.difficultyLevel)
+        assertEquals("C (2)", item2.mostCommonDistractor)
+        assertEquals(2, item2.optionCounts["C"])
+        assertEquals(50f, item3.correctRatePercent, 0.01f)
+        assertEquals(com.example.data.model.ItemDifficultyLevel.MODERATE, item3.difficultyLevel)
+
+        val xlsxFile = ExcelWorkbookCodec.exportItemAnalysisXlsx(context, exam, summary)
+        assertTrue(xlsxFile.exists() && xlsxFile.length() > 0L)
+        java.util.zip.ZipInputStream(xlsxFile.inputStream()).use { zis ->
+            val entries = mutableMapOf<String, String>()
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name.endsWith(".xml")) {
+                    entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+            val sheet1 = entries["xl/worksheets/sheet1.xml"].orEmpty()
+            val sheet2 = entries["xl/worksheets/sheet2.xml"].orEmpty()
+            assertTrue(sheet1.contains("PER-EXAM ITEM ANALYSIS REPORT"))
+            assertTrue(sheet1.contains("Needs Reteaching"))
+            assertTrue(sheet1.contains("C (2)"))
+            assertTrue(sheet2.contains("Priority Items Requiring Review or Reteaching"))
+        }
+    }
 }

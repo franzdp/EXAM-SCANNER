@@ -119,6 +119,18 @@ data class SubjectConfig(
     val code: String
 )
 
+@Serializable
+data class ClassSectionConfig(
+    val gradeLevelCode: String,
+    val sectionName: String
+)
+
+@Serializable
+data class ClassRecordGroup(
+    val gradeLevelCode: String,
+    val sectionName: String
+)
+
 object DefaultSubjects {
     val list = listOf(
         SubjectConfig("English", "ENG"),
@@ -143,7 +155,8 @@ data class AppSettings(
     val defaultLayoutType: SheetLayoutType = SheetLayoutType.STANDARD,
     val scanSensitivity: ScanSensitivity = ScanSensitivity.BALANCED,
     val passingThresholdPercent: Float = 75f,
-    val customSubjects: List<SubjectConfig> = DefaultSubjects.list
+    val customSubjects: List<SubjectConfig> = DefaultSubjects.list,
+    val classSections: List<ClassSectionConfig> = emptyList()
 )
 
 @Serializable
@@ -178,6 +191,14 @@ data class ItemComparison(
 )
 
 @Serializable
+enum class ItemDifficultyLevel(val label: String) {
+    MASTERED("Mastered (75%+)"),
+    MODERATE("Moderate (50–74%)"),
+    NEEDS_RETEACHING("Needs Reteaching (<50%)"),
+    NO_DATA("Pending Scans")
+}
+
+@Serializable
 data class ItemAnalysisStat(
     val itemNumber: Int,
     val questionType: QuestionType,
@@ -186,7 +207,11 @@ data class ItemAnalysisStat(
     val incorrectCount: Int,
     val unansweredCount: Int,
     val totalResponses: Int,
-    val correctRatePercent: Float
+    val correctRatePercent: Float,
+    val optionCounts: Map<String, Int> = emptyMap(),
+    val mostCommonDistractor: String = "",
+    val difficultyLevel: ItemDifficultyLevel = ItemDifficultyLevel.NO_DATA,
+    val remarks: String = "Pending Scans"
 )
 
 @Serializable

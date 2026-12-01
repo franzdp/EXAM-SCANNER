@@ -6,10 +6,14 @@ import kotlinx.serialization.Serializable
 data object DashboardRoute
 
 @Serializable
-data object ExamCreateRoute
+data class ExamCreateRoute(val examId: Long = -1L)
 
 @Serializable
-data class SheetGeneratorRoute(val examId: Long = -1L)
+data class SheetGeneratorRoute(
+    val examId: Long = -1L,
+    val gradeCode: String = "",
+    val section: String = ""
+)
 
 @Serializable
 data class AnswerKeyRoute(val examId: Long = -1L)
@@ -25,6 +29,13 @@ data object LearnersRoute
 
 @Serializable
 data class RecordsRoute(val examId: Long = -1L)
+
+@Serializable
+data class ClassRecordsRoute(
+    val gradeCode: String = "",
+    val section: String = "",
+    val examId: Long = -1L
+)
 
 @Serializable
 data class ReportsRoute(val examId: Long = -1L)

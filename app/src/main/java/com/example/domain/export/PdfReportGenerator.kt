@@ -322,4 +322,271 @@ object PdfReportGenerator {
         pdf.close()
         return file
     }
+
+    fun generateClassRecordBookPdf(
+        context: Context,
+        schoolName: String,
+        gradeLevel: GradeLevel,
+        sectionName: String,
+        learnerRows: List<Triple<String, String, String>>, // (learnerName, scoresSummary, averageAndRemarks)
+        examCount: Int,
+        scannedCount: Int,
+        classAveragePercent: Float
+    ): File {
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val safeSection = sectionName.ifBlank { "AllSections" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(dir, "ClassRecord_G${gradeLevel.code}_${safeSection}.pdf")
+
+        val pdf = PdfDocument()
+        val navyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F2D52") }
+        val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B7A4E") }
+        val titleWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 14.5f
+        }
+        val subWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#DCE7F7")
+            textSize = 10f
+        }
+        val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F2D52")
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 11f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#475467")
+            textSize = 9f
+        }
+        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#101828")
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 9.5f
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+        }
+
+        val classLabel = if (sectionName.isNotBlank()) "${gradeLevel.displayName} • Section $sectionName" else "${gradeLevel.displayName} • All Sections"
+        val dateStr = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date())
+
+        var pageNum = 1
+        var currentPage = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
+        var canvas = currentPage.canvas
+        canvas.drawColor(Color.WHITE)
+
+        canvas.drawRect(0f, 0f, PAGE_W.toFloat(), 72f, navyPaint)
+        canvas.drawRect(0f, 72f, PAGE_W.toFloat(), 76f, greenPaint)
+        canvas.drawText(schoolName.uppercase(Locale.US), 36f, 32f, titleWhite)
+        canvas.drawText("CLASS RECORD BOOK • $classLabel", 36f, 52f, subWhite)
+
+        canvas.drawText(
+            "Generated: $dateStr • Learners: ${learnerRows.size} • Exams: $examCount • Scanned: $scannedCount • Class Avg: ${ScoringEngine.formatPercent(classAveragePercent)}",
+            36f,
+            96f,
+            labelPaint
+        )
+
+        canvas.drawText("LEARNER CLASS RECORD", 36f, 120f, sectionPaint)
+        var y = 138f
+
+        fun drawHeader(c: Canvas, hy: Float) {
+            c.drawText("#", 36f, hy, labelPaint)
+            c.drawText("Learner Name", 58f, hy, labelPaint)
+            c.drawText("Exam Scores", 240f, hy, labelPaint)
+            c.drawText("Average / Status", 465f, hy, labelPaint)
+            c.drawLine(36f, hy + 5f, 559f, hy + 5f, borderPaint)
+        }
+
+        drawHeader(canvas, y)
+        y += 20f
+
+        learnerRows.forEachIndexed { idx, (name, scoresText, avgText) ->
+            if (y > 790f) {
+                pdf.finishPage(currentPage)
+                pageNum++
+                currentPage = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
+                canvas = currentPage.canvas
+                canvas.drawColor(Color.WHITE)
+                canvas.drawText("CLASS RECORD BOOK (CONT.)", 36f, 44f, sectionPaint)
+                y = 66f
+                drawHeader(canvas, y)
+                y += 20f
+            }
+            canvas.drawText("${idx + 1}", 36f, y, labelPaint)
+            val shortName = if (name.length > 26) name.take(23) + "..." else name
+            val shortScores = if (scoresText.length > 36) scoresText.take(33) + "..." else scoresText
+            canvas.drawText(shortName, 58f, y, valPaint)
+            canvas.drawText(shortScores, 240f, y, labelPaint)
+            canvas.drawText(avgText, 465f, y, valPaint)
+            canvas.drawLine(36f, y + 6f, 559f, y + 6f, borderPaint)
+            y += 20f
+        }
+
+        pdf.finishPage(currentPage)
+        FileOutputStream(file).use { pdf.writeTo(it) }
+        pdf.close()
+        return file
+    }
+
+    fun generateItemAnalysisReportPdf(
+        context: Context,
+        exam: ExamEntity,
+        analytics: ClassAnalyticsSummary
+    ): File {
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val safeSubject = exam.subjectCode.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(dir, "ItemAnalysis_${safeSubject}_G${exam.gradeLevelCode}_${exam.examTypeCode}.pdf")
+
+        val pdf = PdfDocument()
+        val navyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F2D52") }
+        val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B7A4E") }
+        val titleWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 14.5f
+        }
+        val subWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#DCE7F7")
+            textSize = 10f
+        }
+        val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F2D52")
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 11f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#475467")
+            textSize = 8.8f
+        }
+        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#101828")
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 9.2f
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+        }
+
+        val gradeName = GradeLevel.fromCode(exam.gradeLevelCode).displayName
+        val secInfo = if (exam.section.isNotBlank()) " • Section ${exam.section}" else ""
+        val examTypeName = ExamType.fromCode(exam.examTypeCode).displayName
+        val dateStr = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date(exam.examDateMillis))
+
+        val masteredCount = analytics.itemStats.count {
+            it.difficultyLevel == com.example.data.model.ItemDifficultyLevel.MASTERED
+        }
+        val moderateCount = analytics.itemStats.count {
+            it.difficultyLevel == com.example.data.model.ItemDifficultyLevel.MODERATE
+        }
+        val reteachingCount = analytics.itemStats.count {
+            it.difficultyLevel == com.example.data.model.ItemDifficultyLevel.NEEDS_RETEACHING
+        }
+
+        var pageNum = 1
+        var currentPage = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
+        var canvas = currentPage.canvas
+        canvas.drawColor(Color.WHITE)
+
+        canvas.drawRect(0f, 0f, PAGE_W.toFloat(), 72f, navyPaint)
+        canvas.drawRect(0f, 72f, PAGE_W.toFloat(), 76f, greenPaint)
+        canvas.drawText(exam.schoolName.uppercase(Locale.US), 36f, 32f, titleWhite)
+        canvas.drawText("PER-EXAM ITEM ANALYSIS REPORT", 36f, 52f, subWhite)
+
+        canvas.drawText(
+            "${exam.subjectName} • $gradeName$secInfo • ${exam.termLabel} • $examTypeName • $dateStr",
+            36f,
+            95f,
+            valPaint
+        )
+        canvas.drawText(
+            "Teacher: ${exam.teacherName.ifBlank { "—" }} • Total Items: ${exam.totalItems} • Examinees Scanned: ${analytics.completedCount}",
+            36f,
+            109f,
+            labelPaint
+        )
+
+        val kpis = listOf(
+            "Examinees" to "${analytics.completedCount}",
+            "Class MPS" to ScoringEngine.formatPercent(analytics.classAveragePercent),
+            "Mastered (75%+)" to "$masteredCount",
+            "Moderate (50–74%)" to "$moderateCount",
+            "Reteach (<50%)" to "$reteachingCount"
+        )
+        val kpiW = (559f - 36f - 4 * 8f) / 5f
+        kpis.forEachIndexed { i, (k, v) ->
+            val x = 36f + i * (kpiW + 8f)
+            canvas.drawRect(x, 120f, x + kpiW, 166f, borderPaint)
+            canvas.drawText(k, x + 7f, 137f, labelPaint)
+            canvas.drawText(v, x + 7f, 155f, valPaint)
+        }
+
+        canvas.drawText("ITEM-BY-ITEM ANALYSIS", 36f, 190f, sectionPaint)
+        var y = 208f
+
+        fun drawHeader(c: Canvas, hy: Float) {
+            c.drawText("Item", 36f, hy, labelPaint)
+            c.drawText("Type", 68f, hy, labelPaint)
+            c.drawText("Key", 104f, hy, labelPaint)
+            c.drawText("Right", 138f, hy, labelPaint)
+            c.drawText("Wrong", 178f, hy, labelPaint)
+            c.drawText("Blank", 222f, hy, labelPaint)
+            c.drawText("% Correct", 264f, hy, labelPaint)
+            c.drawText("Common Wrong", 328f, hy, labelPaint)
+            c.drawText("Remarks", 435f, hy, labelPaint)
+            c.drawLine(36f, hy + 5f, 559f, hy + 5f, borderPaint)
+        }
+
+        drawHeader(canvas, y)
+        y += 19f
+
+        analytics.itemStats.forEach { stat ->
+            if (y > 792f) {
+                pdf.finishPage(currentPage)
+                pageNum++
+                currentPage = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, pageNum).create())
+                canvas = currentPage.canvas
+                canvas.drawColor(Color.WHITE)
+                canvas.drawText("PER-EXAM ITEM ANALYSIS (CONT.)", 36f, 44f, sectionPaint)
+                y = 66f
+                drawHeader(canvas, y)
+                y += 19f
+            }
+
+            val typeLabel = if (stat.questionType == com.example.data.model.QuestionType.MCQ) "MCQ" else "T/F"
+            val remarkColor = when (stat.difficultyLevel) {
+                com.example.data.model.ItemDifficultyLevel.MASTERED -> "#1B7A4E"
+                com.example.data.model.ItemDifficultyLevel.MODERATE -> "#B45309"
+                com.example.data.model.ItemDifficultyLevel.NEEDS_RETEACHING -> "#C62828"
+                com.example.data.model.ItemDifficultyLevel.NO_DATA -> "#64748B"
+            }
+            val remarkPaint = Paint(valPaint).apply { color = Color.parseColor(remarkColor); textSize = 8.8f }
+
+            canvas.drawText("#${stat.itemNumber}", 36f, y, valPaint)
+            canvas.drawText(typeLabel, 68f, y, labelPaint)
+            canvas.drawText(stat.correctAnswer.ifEmpty { "—" }, 104f, y, valPaint)
+            canvas.drawText("${stat.correctCount}", 138f, y, valPaint)
+            canvas.drawText("${stat.incorrectCount}", 178f, y, labelPaint)
+            canvas.drawText("${stat.unansweredCount}", 222f, y, labelPaint)
+            canvas.drawText(
+                if (stat.totalResponses > 0) ScoringEngine.formatPercent(stat.correctRatePercent) else "—",
+                264f,
+                y,
+                remarkPaint
+            )
+            canvas.drawText(stat.mostCommonDistractor.ifBlank { "—" }, 328f, y, labelPaint)
+            canvas.drawText(stat.remarks, 435f, y, remarkPaint)
+            canvas.drawLine(36f, y + 6f, 559f, y + 6f, borderPaint)
+            y += 19f
+        }
+
+        pdf.finishPage(currentPage)
+        FileOutputStream(file).use { pdf.writeTo(it) }
+        pdf.close()
+        return file
+    }
 }

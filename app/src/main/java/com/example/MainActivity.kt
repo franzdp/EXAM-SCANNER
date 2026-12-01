@@ -11,6 +11,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.data.model.ScanMode
 import com.example.ui.navigation.AnswerKeyRoute
+import com.example.ui.navigation.ClassRecordsRoute
 import com.example.ui.navigation.DashboardRoute
 import com.example.ui.navigation.ExamCreateRoute
 import com.example.ui.navigation.LearnersRoute
@@ -22,6 +23,7 @@ import com.example.ui.navigation.SettingsRoute
 import com.example.ui.navigation.SheetGeneratorRoute
 import com.example.ui.screens.AnswerKeyScreen
 import com.example.ui.screens.AnswerSheetGeneratorScreen
+import com.example.ui.screens.ClassRecordsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExamCreateScreen
 import com.example.ui.screens.ExamRecordsScreen
@@ -53,24 +55,26 @@ class MainActivity : ComponentActivity() {
                     composable<DashboardRoute> {
                         DashboardScreen(
                             viewModel = vm,
-                            onCreateExam = { navController.navigate(ExamCreateRoute) },
-                            onGenerateSheets = { navController.navigate(SheetGeneratorRoute()) },
-                            onScanSheets = { navController.navigate(ScannerRoute()) },
-                            onAnswerKeys = { navController.navigate(AnswerKeyRoute()) },
+                            onExaminations = { navController.navigate(RecordsRoute()) },
                             onLearners = { navController.navigate(LearnersRoute) },
-                            onRecords = { navController.navigate(RecordsRoute()) },
-                            onReports = { navController.navigate(ReportsRoute()) },
+                            onScanSheets = { navController.navigate(ScannerRoute()) },
+                            onClassRecords = { navController.navigate(ClassRecordsRoute()) },
                             onSettings = { navController.navigate(SettingsRoute) }
                         )
                     }
 
-                    composable<ExamCreateRoute> {
+                    composable<ExamCreateRoute> { backStackEntry ->
+                        val route = backStackEntry.toRoute<ExamCreateRoute>()
                         ExamCreateScreen(
                             viewModel = vm,
+                            examId = route.examId,
                             onBack = { navController.popBackStack() },
                             onExamCreated = { newId ->
                                 navController.popBackStack()
-                                navController.navigate(SheetGeneratorRoute(examId = newId))
+                                navController.navigate(RecordsRoute(examId = newId))
+                            },
+                            onExamUpdated = { _ ->
+                                navController.popBackStack()
                             }
                         )
                     }
@@ -80,8 +84,10 @@ class MainActivity : ComponentActivity() {
                         AnswerSheetGeneratorScreen(
                             viewModel = vm,
                             initialExamId = route.examId,
+                            initialGradeCode = route.gradeCode,
+                            initialSection = route.section,
                             onBack = { navController.popBackStack() },
-                            onGoCreateExam = { navController.navigate(ExamCreateRoute) },
+                            onGoCreateExam = { navController.navigate(ExamCreateRoute()) },
                             onGoAnswerKey = { examId ->
                                 navController.navigate(AnswerKeyRoute(examId = examId))
                             }
@@ -94,7 +100,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = vm,
                             initialExamId = route.examId,
                             onBack = { navController.popBackStack() },
-                            onGoCreateExam = { navController.navigate(ExamCreateRoute) },
+                            onGoCreateExam = { navController.navigate(ExamCreateRoute()) },
                             onScanAsKey = { examId ->
                                 navController.navigate(
                                     ScannerRoute(
@@ -138,7 +144,12 @@ class MainActivity : ComponentActivity() {
                     composable<LearnersRoute> {
                         LearnerManagementScreen(
                             viewModel = vm,
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onOpenClassRecords = { gradeCode, section ->
+                                navController.navigate(
+                                    ClassRecordsRoute(gradeCode = gradeCode, section = section)
+                                )
+                            }
                         )
                     }
 
@@ -148,9 +159,18 @@ class MainActivity : ComponentActivity() {
                             viewModel = vm,
                             initialExamId = route.examId,
                             onBack = { navController.popBackStack() },
-                            onGoCreateExam = { navController.navigate(ExamCreateRoute) },
-                            onGoGenerateSheets = { examId ->
-                                navController.navigate(SheetGeneratorRoute(examId = examId))
+                            onGoCreateExam = { navController.navigate(ExamCreateRoute()) },
+                            onGoEditExam = { examId ->
+                                navController.navigate(ExamCreateRoute(examId = examId))
+                            },
+                            onGoGenerateSheets = { examId, gradeCode, section ->
+                                navController.navigate(
+                                    SheetGeneratorRoute(
+                                        examId = examId,
+                                        gradeCode = gradeCode,
+                                        section = section
+                                    )
+                                )
                             },
                             onGoAnswerKey = { examId ->
                                 navController.navigate(AnswerKeyRoute(examId = examId))
@@ -158,12 +178,45 @@ class MainActivity : ComponentActivity() {
                             onGoScanner = { examId ->
                                 navController.navigate(ScannerRoute(examId = examId))
                             },
+                            onGoScanKey = { examId ->
+                                navController.navigate(
+                                    ScannerRoute(
+                                        examId = examId,
+                                        initialMode = ScanMode.ANSWER_KEY.name
+                                    )
+                                )
+                            },
                             onGoReports = { examId ->
                                 navController.navigate(ReportsRoute(examId = examId))
+                            },
+                            onGoClassRecords = { gradeCode, section, examId ->
+                                navController.navigate(
+                                    ClassRecordsRoute(
+                                        gradeCode = gradeCode,
+                                        section = section,
+                                        examId = examId
+                                    )
+                                )
                             },
                             onOpenResult = { resultId ->
                                 navController.navigate(ScoreResultRoute(resultId = resultId))
                             }
+                        )
+                    }
+
+                    composable<ClassRecordsRoute> { backStackEntry ->
+                        val route = backStackEntry.toRoute<ClassRecordsRoute>()
+                        ClassRecordsScreen(
+                            viewModel = vm,
+                            initialGradeCode = route.gradeCode,
+                            initialSection = route.section,
+                            initialExamId = route.examId,
+                            onBack = { navController.popBackStack() },
+                            onOpenResult = { resultId ->
+                                navController.navigate(ScoreResultRoute(resultId = resultId))
+                            },
+                            onOpenLearners = { navController.navigate(LearnersRoute) },
+                            onOpenExaminations = { navController.navigate(RecordsRoute()) }
                         )
                     }
 

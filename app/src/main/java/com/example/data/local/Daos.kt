@@ -69,6 +69,9 @@ interface AnswerSheetDao {
     @Query("SELECT * FROM answer_sheets WHERE examId = :examId ORDER BY isAnswerKeySheet ASC, sequenceNumber ASC")
     suspend fun getSheetsForExamOnce(examId: Long): List<AnswerSheetEntity>
 
+    @Query("SELECT * FROM answer_sheets ORDER BY examId DESC, isAnswerKeySheet ASC, sequenceNumber ASC")
+    fun observeAllSheets(): Flow<List<AnswerSheetEntity>>
+
     @Query("SELECT * FROM answer_sheets")
     suspend fun getAllSheetsOnce(): List<AnswerSheetEntity>
 

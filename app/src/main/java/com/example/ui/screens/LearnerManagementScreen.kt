@@ -21,12 +21,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Class
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -63,21 +67,27 @@ import com.example.domain.export.ShareAndPrintHelper
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SchoolTopBar
+import com.example.ui.components.SectionHeader
+import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LearnerManagementScreen(
     viewModel: MainViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenClassRecords: (gradeCode: String, section: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val learners by viewModel.learners.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val exams by viewModel.exams.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedGradeFilter by remember { mutableStateOf<GradeLevel?>(null) }
@@ -85,6 +95,7 @@ fun LearnerManagementScreen(
 
     var editingLearner by remember { mutableStateOf<LearnerEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAddSectionDialog by remember { mutableStateOf(false) }
     var deletingLearner by remember { mutableStateOf<LearnerEntity?>(null) }
     var pendingImportList by remember { mutableStateOf<List<LearnerEntity>?>(null) }
 
@@ -118,10 +129,49 @@ fun LearnerManagementScreen(
         }
     }
 
-    val sections = remember(learners, selectedGradeFilter) {
-        val base = if (selectedGradeFilter == null) learners
-        else learners.filter { it.gradeLevelCode == selectedGradeFilter!!.code }
-        listOf("All") + base.map { it.section.trim() }.filter { it.isNotBlank() }.distinct().sorted()
+    val allSectionsForGrade = remember(learners, settings.classSections, exams, selectedGradeFilter) {
+        val gradeCode = selectedGradeFilter?.code
+        val fromLearners = learners
+            .filter { gradeCode == null || it.gradeLevelCode == gradeCode }
+            .map { it.section.trim() }
+        val fromSettings = settings.classSections
+            .filter { gradeCode == null || it.gradeLevelCode == gradeCode }
+            .map { it.sectionName.trim() }
+        val fromExams = exams
+            .filter { gradeCode == null || it.gradeLevelCode == gradeCode }
+            .map { it.section.trim() }
+        val distinct = (fromSettings + fromLearners + fromExams)
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.US) }
+            .sorted()
+        listOf("All") + distinct
+    }
+
+    val allKnownSectionsByGrade = remember(learners, settings.classSections, exams) {
+        GradeLevel.entries.associate { grade ->
+            val set = (
+                settings.classSections.filter { it.gradeLevelCode == grade.code }.map { it.sectionName.trim() } +
+                    learners.filter { it.gradeLevelCode == grade.code }.map { it.section.trim() } +
+                    exams.filter { it.gradeLevelCode == grade.code }.map { it.section.trim() }
+                )
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(Locale.US) }
+                .sorted()
+            grade.code to set
+        }
+    }
+
+    val uniqueNumberByLearnerId = remember(learners) {
+        val map = HashMap<Long, String>(learners.size)
+        learners
+            .groupBy { it.gradeLevelCode to it.section.trim().lowercase(Locale.US) }
+            .values
+            .forEach { group ->
+                group.sortedBy { it.id }.forEachIndexed { idx, learner ->
+                    map[learner.id] = String.format(Locale.US, "%03d", idx + 1)
+                }
+            }
+        map
     }
 
     val filteredLearners = remember(learners, searchQuery, selectedGradeFilter, selectedSectionFilter) {
@@ -133,15 +183,33 @@ fun LearnerManagementScreen(
                 l.learnerNumberId.contains(searchQuery, ignoreCase = true) ||
                 l.section.contains(searchQuery, ignoreCase = true)
             matchGrade && matchSec && matchQuery
-        }
+        }.sortedWith(
+            compareBy<LearnerEntity> { GradeLevel.fromCode(it.gradeLevelCode).sortOrder }
+                .thenBy { it.section.lowercase(Locale.US) }
+                .thenBy { it.id }
+        )
     }
+
+    val sectionCountTotal = allKnownSectionsByGrade.values.sumOf { it.size }
 
     Scaffold(
         topBar = {
             SchoolTopBar(
-                title = "Learner Management",
-                subtitle = "${learners.size} registered learners",
-                onBack = onBack
+                title = "Class",
+                subtitle = "${learners.size} learners • $sectionCountTotal sections across grades",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = {
+                            onOpenClassRecords(
+                                selectedGradeFilter?.code ?: "",
+                                if (selectedSectionFilter == "All") "" else selectedSectionFilter
+                            )
+                        }
+                    ) {
+                        Icon(Icons.Default.MenuBook, contentDescription = "Open Class Records")
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -169,7 +237,7 @@ fun LearnerManagementScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Import & Template Actions
+                // Actions row: Import, Add Section, CSV Template, Class Records
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -192,6 +260,14 @@ fun LearnerManagementScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Import CSV / Excel")
                     }
+                    OutlinedButton(
+                        onClick = { showAddSectionDialog = true },
+                        modifier = Modifier.testTag("add_section_button")
+                    ) {
+                        Icon(Icons.Default.Class, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Grade & Section")
+                    }
                     OutlinedButton(onClick = {
                         val template = ExcelWorkbookCodec.createSampleLearnersCsv(context)
                         ShareAndPrintHelper.shareFile(context, template, "text/csv", "Save Learner CSV Template")
@@ -200,18 +276,33 @@ fun LearnerManagementScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("CSV Template")
                     }
+                    OutlinedButton(onClick = {
+                        onOpenClassRecords(
+                            selectedGradeFilter?.code ?: "",
+                            if (selectedSectionFilter == "All") "" else selectedSectionFilter
+                        )
+                    }) {
+                        Icon(Icons.Default.MenuBook, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Class Records")
+                    }
                 }
 
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    label = { Text("Search by name, section, or LRN/ID") },
+                    label = { Text("Search learner name, section, or LRN/ID") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Grade Filter Chips
+                SectionHeader(
+                    title = "1. Grade Levels & 2. Sections",
+                    subtitle = "Select a Grade Level & Section to view learners with their unique numbers (001, 002...)"
+                )
+
+                // Grade Filter Chips with learner counts
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -219,26 +310,39 @@ fun LearnerManagementScreen(
                     FilterChip(
                         selected = selectedGradeFilter == null,
                         onClick = { selectedGradeFilter = null; selectedSectionFilter = "All" },
-                        label = { Text("All Grades") }
+                        label = { Text("All Grades (${learners.size})") }
                     )
                     GradeLevel.entries.forEach { g ->
+                        val count = learners.count { it.gradeLevelCode == g.code }
                         FilterChip(
                             selected = selectedGradeFilter == g,
                             onClick = { selectedGradeFilter = g; selectedSectionFilter = "All" },
-                            label = { Text(g.displayName) }
+                            label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
                         )
                     }
                 }
 
-                if (sections.size > 1) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        sections.forEach { sec ->
-                            FilterChip(
-                                selected = selectedSectionFilter == sec,
-                                onClick = { selectedSectionFilter = sec },
-                                label = { Text(if (sec == "All") "All Sections" else "Sec. $sec") }
-                            )
+                // Section Chips with live counts
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    allSectionsForGrade.forEach { sec ->
+                        val secCount = if (sec == "All") {
+                            learners.count { selectedGradeFilter == null || it.gradeLevelCode == selectedGradeFilter!!.code }
+                        } else {
+                            learners.count {
+                                (selectedGradeFilter == null || it.gradeLevelCode == selectedGradeFilter!!.code) &&
+                                    it.section.equals(sec, ignoreCase = true)
+                            }
                         }
+                        FilterChip(
+                            selected = selectedSectionFilter == sec,
+                            onClick = { selectedSectionFilter = sec },
+                            label = {
+                                Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)")
+                            }
+                        )
                     }
                 }
 
@@ -246,7 +350,7 @@ fun LearnerManagementScreen(
                     EmptyStateCard(
                         icon = Icons.Default.Groups,
                         title = "No Learners Found",
-                        message = "Add learners individually with the + button or import your class roster from a CSV or Excel (.xlsx) spreadsheet.",
+                        message = "Add learners individually with the + button, add Grade & Section classes, or import your class roster from CSV/Excel.",
                         actionLabel = "Add Learner",
                         onAction = { showAddDialog = true }
                     )
@@ -256,6 +360,7 @@ fun LearnerManagementScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredLearners, key = { it.id }) { learner ->
+                            val seqBadge = uniqueNumberByLearnerId[learner.id] ?: "001"
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -264,8 +369,22 @@ fun LearnerManagementScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    androidx.compose.material3.Surface(
+                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                                        color = NavyPrimary.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = seqBadge,
+                                            fontFamily = com.example.ui.theme.MonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NavyPrimary,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = learner.fullName,
@@ -273,7 +392,7 @@ fun LearnerManagementScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         val gName = GradeLevel.fromCode(learner.gradeLevelCode).displayName
-                                        val secPart = if (learner.section.isNotBlank()) " • Section ${learner.section}" else ""
+                                        val secPart = if (learner.section.isNotBlank()) " • Sec. ${learner.section}" else " • No Section"
                                         val idPart = if (learner.learnerNumberId.isNotBlank()) " • ID: ${learner.learnerNumberId}" else ""
                                         Text(
                                             text = "$gName$secPart$idPart",
@@ -303,6 +422,9 @@ fun LearnerManagementScreen(
     if (showAddDialog || editingLearner != null) {
         LearnerEditorDialog(
             existing = editingLearner,
+            defaultGrade = selectedGradeFilter ?: GradeLevel.fromCode(settings.defaultGradeLevelCode),
+            defaultSection = if (selectedSectionFilter != "All") selectedSectionFilter else "",
+            knownSectionsByGrade = allKnownSectionsByGrade,
             onSave = { entity ->
                 scope.launch {
                     viewModel.saveLearner(entity)
@@ -314,6 +436,26 @@ fun LearnerManagementScreen(
                 showAddDialog = false
                 editingLearner = null
             }
+        )
+    }
+
+    if (showAddSectionDialog) {
+        AddGradeSectionDialog(
+            defaultGrade = selectedGradeFilter ?: GradeLevel.fromCode(settings.defaultGradeLevelCode),
+            onAdd = { grade, secName ->
+                scope.launch {
+                    viewModel.addClassSection(grade.code, secName)
+                    selectedGradeFilter = grade
+                    selectedSectionFilter = secName.trim()
+                    showAddSectionDialog = false
+                    Toast.makeText(
+                        context,
+                        "Added ${grade.displayName} - ${secName.trim()}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = { showAddSectionDialog = false }
         )
     }
 
@@ -370,21 +512,85 @@ fun LearnerManagementScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun AddGradeSectionDialog(
+    defaultGrade: GradeLevel,
+    onAdd: (GradeLevel, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var grade by remember { mutableStateOf(defaultGrade) }
+    var sectionName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Grade & Section") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Select Grade Level *", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GradeLevel.entries.forEach { g ->
+                        FilterChip(
+                            selected = grade == g,
+                            onClick = { grade = g },
+                            label = { Text(g.displayName) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = sectionName,
+                    onValueChange = { sectionName = it },
+                    label = { Text("Section Name * (e.g., Rizal)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_new_section_name")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (sectionName.isNotBlank()) onAdd(grade, sectionName) },
+                enabled = sectionName.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+            ) { Text("Save Section") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun LearnerEditorDialog(
     existing: LearnerEntity?,
+    defaultGrade: GradeLevel,
+    defaultSection: String,
+    knownSectionsByGrade: Map<String, List<String>>,
     onSave: (LearnerEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
     var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
-    var gradeLevel by remember { mutableStateOf(GradeLevel.fromCode(existing?.gradeLevelCode ?: "5")) }
-    var section by remember { mutableStateOf(existing?.section ?: "") }
+    var gradeLevel by remember {
+        mutableStateOf(
+            if (existing != null) GradeLevel.fromCode(existing.gradeLevelCode) else defaultGrade
+        )
+    }
+    var section by remember { mutableStateOf(existing?.section ?: defaultSection) }
     var learnerId by remember { mutableStateOf(existing?.learnerNumberId ?: "") }
+
+    val sectionsForGrade = knownSectionsByGrade[gradeLevel.code].orEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add Learner" else "Edit Learner") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it },
@@ -400,6 +606,18 @@ private fun LearnerEditorDialog(
                             onClick = { gradeLevel = g },
                             label = { Text(g.code) }
                         )
+                    }
+                }
+                if (sectionsForGrade.isNotEmpty()) {
+                    Text("Existing Sections in ${gradeLevel.displayName}", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sectionsForGrade.forEach { sec ->
+                            FilterChip(
+                                selected = section.equals(sec, ignoreCase = true),
+                                onClick = { section = sec },
+                                label = { Text(sec) }
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(

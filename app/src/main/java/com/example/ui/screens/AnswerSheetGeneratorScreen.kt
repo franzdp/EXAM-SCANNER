@@ -96,6 +96,8 @@ import java.util.Locale
 fun AnswerSheetGeneratorScreen(
     viewModel: MainViewModel,
     initialExamId: Long,
+    initialGradeCode: String = "",
+    initialSection: String = "",
     onBack: () -> Unit,
     onGoCreateExam: () -> Unit,
     onGoAnswerKey: (Long) -> Unit
@@ -126,9 +128,22 @@ fun AnswerSheetGeneratorScreen(
 
     val currentExam = selectedExam
     var teacherNameInput by remember { mutableStateOf("") }
+    var targetGrade by remember { mutableStateOf<GradeLevel?>(null) }
+    var targetSection by remember { mutableStateOf("All") }
+
     LaunchedEffect(currentExam?.id, currentExam?.teacherName, settings.defaultTeacherName) {
         if (currentExam != null) {
             teacherNameInput = currentExam.teacherName.ifBlank { settings.defaultTeacherName }
+            targetGrade = if (initialGradeCode.isNotBlank()) {
+                GradeLevel.fromCode(initialGradeCode)
+            } else {
+                GradeLevel.fromCode(currentExam.gradeLevelCode)
+            }
+            targetSection = when {
+                initialSection.isNotBlank() -> initialSection
+                currentExam.section.isNotBlank() -> currentExam.section
+                else -> "All"
+            }
         }
     }
 
@@ -140,7 +155,6 @@ fun AnswerSheetGeneratorScreen(
 
     var modeIsRegisteredLearners by remember { mutableStateOf(true) }
     var manualCountText by remember { mutableStateOf("30") }
-    var filterMatchingGradeOnly by remember { mutableStateOf(true) }
     val selectedLearnerIds = remember { mutableStateListOf<Long>() }
     val preferredSequenceByLearnerId = remember { mutableStateMapOf<Long, Int>() }
 
@@ -211,7 +225,8 @@ fun AnswerSheetGeneratorScreen(
                 } else {
                     val (importedLearners, seqMap) = viewModel.importLearnerFormEntries(parsed)
                     modeIsRegisteredLearners = true
-                    filterMatchingGradeOnly = false
+                    targetGrade = null
+                    targetSection = "All"
                     importedLearners.forEach { learner ->
                         if (!selectedLearnerIds.contains(learner.id)) {
                             selectedLearnerIds.add(learner.id)
@@ -369,7 +384,9 @@ fun AnswerSheetGeneratorScreen(
                                                     ExcelWorkbookCodec.generateEditableLearnerFormXlsx(
                                                         context = context,
                                                         exam = effectiveExam,
-                                                        existingLearners = learners
+                                                        existingLearners = learners,
+                                                        targetGradeCode = targetGrade?.code ?: effectiveExam.gradeLevelCode,
+                                                        targetSection = if (targetSection == "All") "" else targetSection
                                                     )
                                                 }
                                                 ShareAndPrintHelper.shareFileViaMessenger(
@@ -398,7 +415,9 @@ fun AnswerSheetGeneratorScreen(
                                                     ExcelWorkbookCodec.generateEditableLearnerFormXlsx(
                                                         context = context,
                                                         exam = effectiveExam,
-                                                        existingLearners = learners
+                                                        existingLearners = learners,
+                                                        targetGradeCode = targetGrade?.code ?: effectiveExam.gradeLevelCode,
+                                                        targetSection = if (targetSection == "All") "" else targetSection
                                                     )
                                                 }
                                                 pendingExcelSaveFile = xlsxFile
@@ -464,10 +483,93 @@ fun AnswerSheetGeneratorScreen(
                         }
 
                         if (modeIsRegisteredLearners) {
-                            val matchingLearners = remember(learners, currentExam, filterMatchingGradeOnly) {
-                                if (filterMatchingGradeOnly) {
-                                    learners.filter { it.gradeLevelCode == currentExam.gradeLevelCode }
-                                } else learners
+                            val sectionsForTargetGrade = remember(learners, settings.classSections, exams, targetGrade) {
+                                val gCode = targetGrade?.code
+                                val combined = (
+                                    settings.classSections.filter { gCode == null || it.gradeLevelCode == gCode }.map { it.sectionName.trim() } +
+                                        learners.filter { gCode == null || it.gradeLevelCode == gCode }.map { it.section.trim() } +
+                                        exams.filter { gCode == null || it.gradeLevelCode == gCode }.map { it.section.trim() }
+                                    )
+                                    .filter { it.isNotBlank() }
+                                    .distinctBy { it.lowercase(Locale.US) }
+                                    .sorted()
+                                listOf("All") + combined
+                            }
+
+                            val matchingLearners = remember(learners, targetGrade, targetSection) {
+                                learners.filter { l ->
+                                    val matchG = targetGrade == null || l.gradeLevelCode == targetGrade!!.code
+                                    val matchS = targetSection == "All" || l.section.equals(targetSection, ignoreCase = true)
+                                    matchG && matchS
+                                }
+                            }
+
+                            LaunchedEffect(targetGrade, targetSection, matchingLearners.size) {
+                                if (selectedLearnerIds.isEmpty() && matchingLearners.isNotEmpty()) {
+                                    selectedLearnerIds.addAll(matchingLearners.map { it.id })
+                                }
+                            }
+
+                            Text("Select Grade Level to Give Exam", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = targetGrade == null,
+                                    onClick = {
+                                        targetGrade = null
+                                        targetSection = "All"
+                                        selectedLearnerIds.clear()
+                                    },
+                                    label = { Text("All Grades (${learners.size})") }
+                                )
+                                GradeLevel.entries.forEach { g ->
+                                    val count = learners.count { it.gradeLevelCode == g.code }
+                                    FilterChip(
+                                        selected = targetGrade == g,
+                                        onClick = {
+                                            targetGrade = g
+                                            targetSection = "All"
+                                            selectedLearnerIds.clear()
+                                            selectedLearnerIds.addAll(learners.filter { it.gradeLevelCode == g.code }.map { it.id })
+                                        },
+                                        label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
+                                    )
+                                }
+                            }
+
+                            if (sectionsForTargetGrade.size > 1) {
+                                Text("Select Section", style = MaterialTheme.typography.labelLarge)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    sectionsForTargetGrade.forEach { sec ->
+                                        val secCount = if (sec == "All") {
+                                            learners.count { targetGrade == null || it.gradeLevelCode == targetGrade!!.code }
+                                        } else {
+                                            learners.count {
+                                                (targetGrade == null || it.gradeLevelCode == targetGrade!!.code) &&
+                                                    it.section.equals(sec, ignoreCase = true)
+                                            }
+                                        }
+                                        FilterChip(
+                                            selected = targetSection == sec,
+                                            onClick = {
+                                                targetSection = sec
+                                                selectedLearnerIds.clear()
+                                                selectedLearnerIds.addAll(
+                                                    learners.filter { l ->
+                                                        (targetGrade == null || l.gradeLevelCode == targetGrade!!.code) &&
+                                                            (sec == "All" || l.section.equals(sec, ignoreCase = true))
+                                                    }.map { it.id }
+                                                )
+                                            },
+                                            label = { Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)") }
+                                        )
+                                    }
+                                }
                             }
 
                             Row(
@@ -475,12 +577,10 @@ fun AnswerSheetGeneratorScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FilterChip(
-                                    selected = filterMatchingGradeOnly,
-                                    onClick = { filterMatchingGradeOnly = !filterMatchingGradeOnly },
-                                    label = {
-                                        Text("${GradeLevel.fromCode(currentExam.gradeLevelCode).displayName} Only")
-                                    }
+                                Text(
+                                    text = "${selectedLearnerIds.size} of ${matchingLearners.size} learner(s) selected",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SchoolGreen
                                 )
                                 Row {
                                     TextButton(onClick = {
@@ -498,7 +598,7 @@ fun AnswerSheetGeneratorScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "No learners listed for this grade yet. Tap 'Encode Learner Manually', upload a filled Excel form, or switch to 'Numbered Sheets Only'.",
+                                        text = "No learners listed for this grade/section yet. Tap 'Encode Learner Manually', upload a filled Excel form, or switch to 'Numbered Sheets Only'.",
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.padding(12.dp)
                                     )
@@ -839,7 +939,7 @@ private fun ManualLearnerEncodeDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PdfActionCard(
+internal fun PdfActionCard(
     title: String,
     subtitle: String,
     onOpen: () -> Unit,

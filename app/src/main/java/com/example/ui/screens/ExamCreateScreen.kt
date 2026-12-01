@@ -68,18 +68,27 @@ import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExamCreateScreen(
     viewModel: MainViewModel,
+    examId: Long = -1L,
     onBack: () -> Unit,
-    onExamCreated: (Long) -> Unit
+    onExamCreated: (Long) -> Unit,
+    onExamUpdated: (Long) -> Unit = { onBack() }
 ) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val learners by viewModel.learners.collectAsStateWithLifecycle()
+    val exams by viewModel.exams.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+
+    val editingExam = remember(examId, exams) {
+        if (examId > 0L) exams.firstOrNull { it.id == examId } else null
+    }
+    val isEditMode = editingExam != null
 
     var schoolName by remember { mutableStateOf(settings.schoolName) }
     var teacherName by remember { mutableStateOf(settings.defaultTeacherName) }
@@ -93,19 +102,61 @@ fun ExamCreateScreen(
     var mcqChoicesCount by remember { mutableIntStateOf(settings.defaultMcqChoicesCount) }
     var layoutType by remember { mutableStateOf(settings.defaultLayoutType) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var prefilledExamId by remember { mutableStateOf<Long?>(null) }
 
     var showCustomSubjectDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(settings.schoolName, settings.defaultTeacherName) {
-        if (schoolName.isBlank()) schoolName = settings.schoolName
-        if (teacherName.isBlank() && settings.defaultTeacherName.isNotBlank()) {
-            teacherName = settings.defaultTeacherName
+    LaunchedEffect(editingExam?.id) {
+        if (editingExam != null && prefilledExamId != editingExam.id) {
+            prefilledExamId = editingExam.id
+            schoolName = editingExam.schoolName
+            teacherName = editingExam.teacherName
+            selectedSubject = settings.customSubjects.firstOrNull {
+                it.name.equals(editingExam.subjectName, ignoreCase = true)
+            } ?: SubjectConfig(editingExam.subjectName, editingExam.subjectCode)
+            selectedGrade = GradeLevel.fromCode(editingExam.gradeLevelCode)
+            sectionText = editingExam.section
+            termLabel = editingExam.termLabel
+            selectedExamType = ExamType.fromCode(editingExam.examTypeCode)
+            mcqCountText = editingExam.mcqCount.toString()
+            tfCountText = editingExam.tfCount.toString()
+            mcqChoicesCount = editingExam.mcqChoicesCount
+            layoutType = runCatching { SheetLayoutType.valueOf(editingExam.layoutType) }
+                .getOrDefault(SheetLayoutType.STANDARD)
+        }
+    }
+
+    LaunchedEffect(settings.schoolName, settings.defaultTeacherName, isEditMode) {
+        if (!isEditMode) {
+            if (schoolName.isBlank()) schoolName = settings.schoolName
+            if (teacherName.isBlank() && settings.defaultTeacherName.isNotBlank()) {
+                teacherName = settings.defaultTeacherName
+            }
         }
     }
 
     val mcqCount = mcqCountText.toIntOrNull()?.coerceIn(0, 100) ?: 0
     val tfCount = tfCountText.toIntOrNull()?.coerceIn(0, 60) ?: 0
     val totalItems = mcqCount + tfCount
+
+    val sectionsForGrade = remember(learners, settings.classSections, exams, selectedGrade) {
+        (
+            settings.classSections.filter { it.gradeLevelCode == selectedGrade.code }.map { it.sectionName.trim() } +
+                learners.filter { it.gradeLevelCode == selectedGrade.code }.map { it.section.trim() } +
+                exams.filter { it.gradeLevelCode == selectedGrade.code }.map { it.section.trim() }
+            )
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.US) }
+            .sorted()
+    }
+
+    val matchingLearnerCount = remember(learners, selectedGrade, sectionText) {
+        val sec = sectionText.trim()
+        learners.count { l ->
+            l.gradeLevelCode == selectedGrade.code &&
+                (sec.isBlank() || l.section.equals(sec, ignoreCase = true))
+        }
+    }
 
     val previewCode = SheetCodeGenerator.generateLearnerSheetCode(
         subjectCode = selectedSubject.code,
@@ -118,8 +169,8 @@ fun ExamCreateScreen(
     Scaffold(
         topBar = {
             SchoolTopBar(
-                title = "Create Examination",
-                subtitle = "Configure items, choices & sheet code",
+                title = if (isEditMode) "Update Examination" else "Create Examination",
+                subtitle = if (isEditMode) "Edit details, grade, section & item count" else "Configure items, choices & sheet code",
                 onBack = onBack
             )
         }
@@ -205,22 +256,63 @@ fun ExamCreateScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         GradeLevel.entries.forEach { grade ->
+                            val countInGrade = learners.count { it.gradeLevelCode == grade.code }
                             FilterChip(
                                 selected = selectedGrade == grade,
-                                onClick = { selectedGrade = grade },
-                                label = { Text(grade.displayName) }
+                                onClick = {
+                                    selectedGrade = grade
+                                    if (!sectionsForGrade.any { it.equals(sectionText.trim(), ignoreCase = true) }) {
+                                        sectionText = ""
+                                    }
+                                },
+                                label = {
+                                    Text(if (countInGrade > 0) "${grade.displayName} ($countInGrade)" else grade.displayName)
+                                }
                             )
                         }
                     }
                 }
 
-                OutlinedTextField(
-                    value = sectionText,
-                    onValueChange = { sectionText = it },
-                    label = { Text("Section (Optional, e.g., Rizal)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // Integrated Section selector from Learners
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Section (Integrated with Learners)",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val allInGrade = learners.count { it.gradeLevelCode == selectedGrade.code }
+                        FilterChip(
+                            selected = sectionText.isBlank(),
+                            onClick = { sectionText = "" },
+                            label = { Text("All Sections ($allInGrade)") }
+                        )
+                        sectionsForGrade.forEach { sec ->
+                            val secCount = learners.count {
+                                it.gradeLevelCode == selectedGrade.code && it.section.equals(sec, ignoreCase = true)
+                            }
+                            FilterChip(
+                                selected = sectionText.equals(sec, ignoreCase = true),
+                                onClick = { sectionText = sec },
+                                label = { Text("$sec ($secCount)") }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = sectionText,
+                        onValueChange = { sectionText = it },
+                        label = { Text("Section Name (Tap above or type new, e.g., Rizal)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "$matchingLearnerCount learner(s) available in ${selectedGrade.displayName}${if (sectionText.isNotBlank()) " - ${sectionText.trim()}" else " (All Sections)"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SchoolGreen
+                    )
+                }
 
                 // Term
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -419,35 +511,56 @@ fun ExamCreateScreen(
                     if (settings.defaultTeacherName.isBlank() && cleanTeacher.isNotBlank()) {
                         viewModel.updateSettings(settings.copy(defaultTeacherName = cleanTeacher))
                     }
-                    return viewModel.createExam(
-                        schoolName = schoolName,
-                        teacherName = cleanTeacher,
-                        subjectName = selectedSubject.name,
-                        subjectCode = selectedSubject.code,
-                        gradeLevel = selectedGrade,
-                        section = sectionText,
-                        termLabel = termLabel,
-                        examType = selectedExamType,
-                        mcqCount = mcqCount,
-                        mcqChoicesCount = mcqChoicesCount,
-                        tfCount = tfCount,
-                        layoutType = layoutType,
-                        examDateMillis = System.currentTimeMillis()
-                    )
+                    return if (editingExam != null) {
+                        viewModel.updateExam(
+                            examId = editingExam.id,
+                            schoolName = schoolName,
+                            teacherName = cleanTeacher,
+                            subjectName = selectedSubject.name,
+                            subjectCode = selectedSubject.code,
+                            gradeLevel = selectedGrade,
+                            section = sectionText,
+                            termLabel = termLabel,
+                            examType = selectedExamType,
+                            mcqCount = mcqCount,
+                            mcqChoicesCount = mcqChoicesCount,
+                            tfCount = tfCount,
+                            layoutType = layoutType
+                        )
+                        editingExam.id
+                    } else {
+                        viewModel.createExam(
+                            schoolName = schoolName,
+                            teacherName = cleanTeacher,
+                            subjectName = selectedSubject.name,
+                            subjectCode = selectedSubject.code,
+                            gradeLevel = selectedGrade,
+                            section = sectionText,
+                            termLabel = termLabel,
+                            examType = selectedExamType,
+                            mcqCount = mcqCount,
+                            mcqChoicesCount = mcqChoicesCount,
+                            tfCount = tfCount,
+                            layoutType = layoutType,
+                            examDateMillis = System.currentTimeMillis()
+                        )
+                    }
                 }
 
                 OutlinedButton(
                     onClick = {
                         if (validateFields()) {
                             scope.launch {
-                                val newId = persistExam()
-                                val createdExam = viewModel.repository.getExamById(newId)
-                                if (createdExam != null) {
+                                val targetId = persistExam()
+                                val targetExam = viewModel.repository.getExamById(targetId)
+                                if (targetExam != null) {
                                     val xlsxFile = withContext(Dispatchers.IO) {
                                         ExcelWorkbookCodec.generateEditableLearnerFormXlsx(
                                             context = context,
-                                            exam = createdExam,
-                                            existingLearners = learners
+                                            exam = targetExam,
+                                            existingLearners = learners,
+                                            targetGradeCode = targetExam.gradeLevelCode,
+                                            targetSection = targetExam.section
                                         )
                                     }
                                     ShareAndPrintHelper.shareFileViaMessenger(
@@ -462,7 +575,7 @@ fun ExamCreateScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
-                                onExamCreated(newId)
+                                if (isEditMode) onExamUpdated(targetId) else onExamCreated(targetId)
                             }
                         }
                     },
@@ -480,8 +593,13 @@ fun ExamCreateScreen(
                     onClick = {
                         if (validateFields()) {
                             scope.launch {
-                                val newId = persistExam()
-                                onExamCreated(newId)
+                                val targetId = persistExam()
+                                if (isEditMode) {
+                                    Toast.makeText(context, "Examination updated", Toast.LENGTH_SHORT).show()
+                                    onExamUpdated(targetId)
+                                } else {
+                                    onExamCreated(targetId)
+                                }
                             }
                         }
                     },
@@ -493,7 +611,10 @@ fun ExamCreateScreen(
                 ) {
                     Icon(Icons.Default.Description, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Save Exam & Encode / Upload Learners", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = if (isEditMode) "Save Updated Examination" else "Save Exam & Encode / Upload Learners",
+                        style = MaterialTheme.typography.titleMedium
+                    )
                 }
 
                 Spacer(Modifier.height(16.dp))
