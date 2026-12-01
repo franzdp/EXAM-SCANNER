@@ -16,6 +16,9 @@ on:
           - debug
           - release
   push:
+    branches:
+      - main
+      - master
     tags:
       - "v*"
 
