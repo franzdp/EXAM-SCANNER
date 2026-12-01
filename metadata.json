@@ -1,0 +1,6 @@
+{
+  "name": "Bagacay Exam Reader",
+  "description": "Offline examination answer sheet generator, camera OMR scanner, automatic scorer, and learner records manager for Bagacay Elementary School.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

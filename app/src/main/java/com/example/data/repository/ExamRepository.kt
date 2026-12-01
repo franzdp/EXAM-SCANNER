@@ -1,0 +1,574 @@
+package com.example.data.repository
+
+import androidx.room.withTransaction
+import com.example.data.local.AnswerKeyEntity
+import com.example.data.local.AnswerKeyVersionEntity
+import com.example.data.local.AnswerSheetEntity
+import com.example.data.local.AuditLogEntity
+import com.example.data.local.BagacayDatabase
+import com.example.data.local.ExamEntity
+import com.example.data.local.LearnerEntity
+import com.example.data.local.ScanResultEntity
+import com.example.data.local.SettingsDataStore
+import com.example.data.model.AppSettings
+import com.example.data.model.DetectedItemAnswer
+import com.example.data.model.ExamType
+import com.example.data.model.GradeLevel
+import com.example.data.model.SheetLayoutType
+import com.example.domain.scoring.ScoringEngine
+import com.example.domain.scoring.SheetCodeGenerator
+import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+@Serializable
+data class FullBackupPayload(
+    val formatVersion: Int = 1,
+    val exportedAtMillis: Long = System.currentTimeMillis(),
+    val settings: AppSettings,
+    val exams: List<ExamEntity>,
+    val learners: List<LearnerEntity>,
+    val answerSheets: List<AnswerSheetEntity>,
+    val answerKeys: List<AnswerKeyEntity>,
+    val answerKeyVersions: List<AnswerKeyVersionEntity>,
+    val scanResults: List<ScanResultEntity>,
+    val auditLogs: List<AuditLogEntity>
+)
+
+sealed class SheetGenerationResult {
+    data class Success(
+        val learnerSheets: List<AnswerSheetEntity>,
+        val answerKeySheet: AnswerSheetEntity
+    ) : SheetGenerationResult()
+
+    data class Error(val message: String) : SheetGenerationResult()
+}
+
+class ExamRepository(
+    private val db: BagacayDatabase,
+    private val settingsDataStore: SettingsDataStore
+) {
+    private val examDao = db.examDao()
+    private val learnerDao = db.learnerDao()
+    private val sheetDao = db.answerSheetDao()
+    private val keyDao = db.answerKeyDao()
+    private val scanDao = db.scanResultDao()
+    private val auditDao = db.auditLogDao()
+
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+    }
+
+    val settingsFlow: Flow<AppSettings> = settingsDataStore.settingsFlow
+    val allExamsFlow: Flow<List<ExamEntity>> = examDao.observeAllExams()
+    val allLearnersFlow: Flow<List<LearnerEntity>> = learnerDao.observeAllLearners()
+    val allKeysFlow: Flow<List<AnswerKeyEntity>> = keyDao.observeAllKeys()
+    val allScanResultsFlow: Flow<List<ScanResultEntity>> = scanDao.observeAllScanResults()
+    val recentLogsFlow: Flow<List<AuditLogEntity>> = auditDao.observeRecentLogs()
+
+    fun observeExam(examId: Long): Flow<ExamEntity?> = examDao.observeExamById(examId)
+    fun observeSheetsForExam(examId: Long): Flow<List<AnswerSheetEntity>> = sheetDao.observeSheetsForExam(examId)
+    fun observeKeyForExam(examId: Long): Flow<AnswerKeyEntity?> = keyDao.observeKeyForExam(examId)
+    fun observeKeyVersions(examId: Long): Flow<List<AnswerKeyVersionEntity>> = keyDao.observeVersionsForExam(examId)
+    fun observeResultsForExam(examId: Long): Flow<List<ScanResultEntity>> = scanDao.observeResultsForExam(examId)
+    fun observeLogsForExam(examId: Long): Flow<List<AuditLogEntity>> = auditDao.observeLogsForExam(examId)
+    fun observeScanResultById(resultId: Long): Flow<ScanResultEntity?> = scanDao.observeResultById(resultId)
+
+    suspend fun getCurrentSettings(): AppSettings = settingsDataStore.getCurrentSettings()
+    suspend fun updateSettings(settings: AppSettings) = settingsDataStore.updateSettings(settings)
+
+    suspend fun createExam(
+        schoolName: String,
+        teacherName: String,
+        subjectName: String,
+        subjectCode: String,
+        gradeLevel: GradeLevel,
+        section: String,
+        termLabel: String,
+        examType: ExamType,
+        mcqCount: Int,
+        mcqChoicesCount: Int,
+        tfCount: Int,
+        layoutType: SheetLayoutType,
+        examDateMillis: Long
+    ): Long {
+        val total = mcqCount + tfCount
+        val entity = ExamEntity(
+            examUuid = UUID.randomUUID().toString(),
+            schoolName = schoolName.trim(),
+            teacherName = teacherName.trim(),
+            subjectName = subjectName.trim(),
+            subjectCode = subjectCode.trim().uppercase(Locale.US),
+            gradeLevelCode = gradeLevel.code,
+            section = section.trim(),
+            termLabel = termLabel.trim(),
+            examTypeCode = examType.code,
+            mcqCount = mcqCount,
+            mcqChoicesCount = mcqChoicesCount.coerceIn(3, 5),
+            tfCount = tfCount,
+            totalItems = total,
+            layoutType = layoutType.name,
+            examDateMillis = examDateMillis
+        )
+        return db.withTransaction {
+            val id = examDao.insertExam(entity)
+            auditDao.insertLog(
+                AuditLogEntity(
+                    examId = id,
+                    eventType = "EXAM_CREATED",
+                    summary = "Created ${entity.subjectName} (${gradeLevel.displayName} ${entity.termLabel} ${entity.examTypeCode})",
+                    details = "Teacher: ${entity.teacherName.ifBlank { "—" }} • MCQ: $mcqCount ($mcqChoicesCount choices), T/F: $tfCount, Total: $total items"
+                )
+            )
+            id
+        }
+    }
+
+    suspend fun updateExamTeacherName(examId: Long, teacherName: String): ExamEntity? {
+        val existing = examDao.getExamById(examId) ?: return null
+        val updated = existing.copy(teacherName = teacherName.trim())
+        examDao.updateExam(updated)
+        return updated
+    }
+
+    suspend fun deleteExam(examId: Long) {
+        examDao.deleteExamById(examId)
+    }
+
+    // Learner CRUD
+    suspend fun addOrUpdateLearner(learner: LearnerEntity): Long {
+        return if (learner.id == 0L) {
+            learnerDao.insertLearner(learner)
+        } else {
+            learnerDao.updateLearner(learner)
+            learner.id
+        }
+    }
+
+    suspend fun importLearners(learners: List<LearnerEntity>): Int {
+        val existing = learnerDao.getAllLearnersOnce()
+        val existingKeys = existing.map {
+            "${it.fullName.trim().lowercase(Locale.US)}|${it.gradeLevelCode}|${it.section.trim().lowercase(Locale.US)}"
+        }.toMutableSet()
+
+        val uniqueToInsert = learners.filter { candidate ->
+            val key = "${candidate.fullName.trim().lowercase(Locale.US)}|${candidate.gradeLevelCode}|${candidate.section.trim().lowercase(Locale.US)}"
+            existingKeys.add(key)
+        }
+        if (uniqueToInsert.isNotEmpty()) {
+            learnerDao.insertLearners(uniqueToInsert)
+        }
+        return uniqueToInsert.size
+    }
+
+    suspend fun deleteLearner(learnerId: Long) {
+        learnerDao.deleteLearnerById(learnerId)
+    }
+
+    /**
+     * Imports rows from an editable Excel/CSV form, upserts learners into the roster,
+     * and returns the resolved LearnerEntity list paired with any teacher-encoded sequence numbers.
+     */
+    suspend fun importLearnerFormEntries(
+        entries: List<com.example.domain.export.ExcelWorkbookCodec.ParsedLearnerFormRow>
+    ): Pair<List<LearnerEntity>, Map<Long, Int>> {
+        if (entries.isEmpty()) return emptyList<LearnerEntity>() to emptyMap()
+        return db.withTransaction {
+            val allExisting = learnerDao.getAllLearnersOnce().toMutableList()
+            val byKey = allExisting.associateBy {
+                "${it.fullName.trim().lowercase(Locale.US)}|${it.gradeLevelCode}|${it.section.trim().lowercase(Locale.US)}"
+            }.toMutableMap()
+
+            val resolvedLearners = mutableListOf<LearnerEntity>()
+            val preferredSeqByLearnerId = mutableMapOf<Long, Int>()
+
+            for (entry in entries) {
+                val cand = entry.learner
+                val key = "${cand.fullName.trim().lowercase(Locale.US)}|${cand.gradeLevelCode}|${cand.section.trim().lowercase(Locale.US)}"
+                val existing = byKey[key]
+                val persisted = if (existing != null) {
+                    if (cand.learnerNumberId.isNotBlank() && existing.learnerNumberId.isBlank()) {
+                        val updated = existing.copy(learnerNumberId = cand.learnerNumberId)
+                        learnerDao.updateLearner(updated)
+                        byKey[key] = updated
+                        updated
+                    } else existing
+                } else {
+                    val newId = learnerDao.insertLearner(cand)
+                    val inserted = cand.copy(id = newId)
+                    byKey[key] = inserted
+                    inserted
+                }
+                resolvedLearners.add(persisted)
+                if (entry.sequenceNumber != null) {
+                    preferredSeqByLearnerId[persisted.id] = entry.sequenceNumber
+                }
+            }
+            resolvedLearners.distinctBy { it.id } to preferredSeqByLearnerId
+        }
+    }
+
+    /**
+     * Generates unique sequential answer sheets for selected learners OR numbered slots,
+     * enforces 1 active code per learner per exam, prevents duplicates, and ensures AS_KEY exists.
+     */
+    suspend fun generateAnswerSheets(
+        exam: ExamEntity,
+        selectedLearners: List<LearnerEntity>,
+        unassignedCount: Int,
+        preferredSequenceByLearnerId: Map<Long, Int> = emptyMap()
+    ): SheetGenerationResult {
+        if (exam.schoolName.isBlank() || exam.subjectName.isBlank() || exam.totalItems <= 0) {
+            return SheetGenerationResult.Error("Examination details are incomplete.")
+        }
+        if (selectedLearners.isEmpty() && unassignedCount <= 0) {
+            return SheetGenerationResult.Error("Select at least one learner or enter a sheet count.")
+        }
+
+        return db.withTransaction {
+            val existingSheets = sheetDao.getSheetsForExamOnce(exam.id)
+            val existingCodes = existingSheets.map { it.sheetCode }.toMutableSet()
+            val existingByLearnerId = existingSheets
+                .filter { !it.isAnswerKeySheet && it.learnerId != null }
+                .associateBy { it.learnerId!! }
+
+            var nextSeq = (existingSheets.filter { !it.isAnswerKeySheet }.maxOfOrNull { it.sequenceNumber } ?: 0) + 1
+            val gradeLevel = GradeLevel.fromCode(exam.gradeLevelCode)
+            val examType = ExamType.fromCode(exam.examTypeCode)
+
+            val newSheetsToInsert = mutableListOf<AnswerSheetEntity>()
+            val activeLearnerSheets = mutableListOf<AnswerSheetEntity>()
+
+            if (selectedLearners.isNotEmpty()) {
+                for (learner in selectedLearners) {
+                    val already = existingByLearnerId[learner.id]
+                    if (already != null) {
+                        // Rule 4: Each learner has only one active answer sheet code per examination.
+                        activeLearnerSheets.add(already)
+                    } else {
+                        val preferred = preferredSequenceByLearnerId[learner.id]
+                        var usedSeq = preferred ?: nextSeq
+                        var candidateCode = SheetCodeGenerator.generateLearnerSheetCode(
+                            subjectCode = exam.subjectCode,
+                            gradeLevel = gradeLevel,
+                            termLabel = exam.termLabel,
+                            examType = examType,
+                            learnerSequenceNumber = usedSeq
+                        )
+                        while (!existingCodes.add(candidateCode)) {
+                            usedSeq = nextSeq
+                            nextSeq++
+                            candidateCode = SheetCodeGenerator.generateLearnerSheetCode(
+                                subjectCode = exam.subjectCode,
+                                gradeLevel = gradeLevel,
+                                termLabel = exam.termLabel,
+                                examType = examType,
+                                learnerSequenceNumber = usedSeq
+                            )
+                        }
+                        if (usedSeq >= nextSeq) nextSeq = usedSeq + 1
+
+                        val sheet = AnswerSheetEntity(
+                            examId = exam.id,
+                            learnerId = learner.id,
+                            learnerNameSnapshot = learner.fullName,
+                            gradeSectionSnapshot = "${GradeLevel.fromCode(learner.gradeLevelCode).displayName}${if (learner.section.isNotBlank()) " - ${learner.section}" else ""}",
+                            sequenceNumber = usedSeq,
+                            sheetCode = candidateCode,
+                            isAnswerKeySheet = false
+                        )
+                        newSheetsToInsert.add(sheet)
+                        activeLearnerSheets.add(sheet)
+                    }
+                }
+            } else {
+                repeat(unassignedCount) {
+                    var candidateCode: String
+                    do {
+                        candidateCode = SheetCodeGenerator.generateLearnerSheetCode(
+                            subjectCode = exam.subjectCode,
+                            gradeLevel = gradeLevel,
+                            termLabel = exam.termLabel,
+                            examType = examType,
+                            learnerSequenceNumber = nextSeq
+                        )
+                        nextSeq++
+                    } while (!existingCodes.add(candidateCode))
+
+                    val seqNum = nextSeq - 1
+                    val sheet = AnswerSheetEntity(
+                        examId = exam.id,
+                        learnerId = null,
+                        learnerNameSnapshot = "Learner #$seqNum",
+                        gradeSectionSnapshot = "${gradeLevel.displayName}${if (exam.section.isNotBlank()) " - ${exam.section}" else ""}",
+                        sequenceNumber = seqNum,
+                        sheetCode = candidateCode,
+                        isAnswerKeySheet = false
+                    )
+                    newSheetsToInsert.add(sheet)
+                    activeLearnerSheets.add(sheet)
+                }
+            }
+
+            if (newSheetsToInsert.isNotEmpty()) {
+                sheetDao.insertSheets(newSheetsToInsert)
+            }
+
+            // Ensure separate AS_KEY sheet exists
+            var keySheet = existingSheets.firstOrNull { it.isAnswerKeySheet || it.sheetCode == SheetCodeGenerator.ANSWER_KEY_CODE }
+            if (keySheet == null) {
+                keySheet = AnswerSheetEntity(
+                    examId = exam.id,
+                    learnerId = null,
+                    learnerNameSnapshot = "OFFICIAL ANSWER KEY",
+                    gradeSectionSnapshot = gradeLevel.displayName,
+                    sequenceNumber = 0,
+                    sheetCode = SheetCodeGenerator.ANSWER_KEY_CODE,
+                    isAnswerKeySheet = true
+                )
+                sheetDao.upsertSheet(keySheet)
+            }
+
+            auditDao.insertLog(
+                AuditLogEntity(
+                    examId = exam.id,
+                    eventType = "SHEETS_GENERATED",
+                    summary = "Generated ${activeLearnerSheets.size} learner sheets + AS_KEY",
+                    details = "New sheets added: ${newSheetsToInsert.size}. Codes: ${activeLearnerSheets.firstOrNull()?.sheetCode ?: "-"} to ${activeLearnerSheets.lastOrNull()?.sheetCode ?: "-"}"
+                )
+            )
+
+            // Re-fetch persisted IDs
+            val persisted = sheetDao.getSheetsForExamOnce(exam.id)
+            val finalLearners = activeLearnerSheets.mapNotNull { target ->
+                persisted.firstOrNull { it.sheetCode == target.sheetCode }
+            }
+            val finalKey = persisted.first { it.isAnswerKeySheet || it.sheetCode == SheetCodeGenerator.ANSWER_KEY_CODE }
+            SheetGenerationResult.Success(finalLearners, finalKey)
+        }
+    }
+
+    suspend fun saveAnswerKey(
+        exam: ExamEntity,
+        answers: Map<Int, String>,
+        source: String,
+        revisionNote: String
+    ): Int {
+        val encoded = ScoringEngine.encodeKeyMap(answers)
+        return db.withTransaction {
+            val existing = keyDao.getKeyForExam(exam.id)
+            val nextVersion = (existing?.currentVersion ?: 0) + 1
+            val now = System.currentTimeMillis()
+
+            keyDao.upsertKey(
+                AnswerKeyEntity(
+                    examId = exam.id,
+                    answersJson = encoded,
+                    currentVersion = nextVersion,
+                    lastSource = source,
+                    updatedAtMillis = now
+                )
+            )
+            keyDao.insertVersion(
+                AnswerKeyVersionEntity(
+                    examId = exam.id,
+                    versionNumber = nextVersion,
+                    answersJson = encoded,
+                    source = source,
+                    revisionNote = revisionNote.ifBlank {
+                        if (nextVersion == 1) "Initial answer key ($source)" else "Updated answer key ($source)"
+                    },
+                    createdAtMillis = now
+                )
+            )
+            auditDao.insertLog(
+                AuditLogEntity(
+                    examId = exam.id,
+                    sheetCode = SheetCodeGenerator.ANSWER_KEY_CODE,
+                    eventType = if (nextVersion == 1) "KEY_SAVED" else "KEY_UPDATED",
+                    summary = "Answer key v$nextVersion saved via $source",
+                    details = revisionNote.ifBlank { "Configured ${answers.size}/${exam.totalItems} answers." },
+                    timestampMillis = now
+                )
+            )
+            nextVersion
+        }
+    }
+
+    /**
+     * Explicitly rescores previously scanned sheets when teacher confirms rescoring after an answer key update.
+     * Preserves original score fields and records revision details in AuditLogEntity.
+     */
+    suspend fun rescoreExamResults(exam: ExamEntity): Int {
+        return db.withTransaction {
+            val key = keyDao.getKeyForExam(exam.id) ?: return@withTransaction 0
+            val keyMap = ScoringEngine.decodeKeyMap(key.answersJson)
+            val existingResults = scanDao.getResultsForExamOnce(exam.id)
+            if (existingResults.isEmpty()) return@withTransaction 0
+
+            val now = System.currentTimeMillis()
+            val updated = existingResults.map { result ->
+                val detected = ScoringEngine.decodeDetectedAnswers(result.detectedAnswersJson)
+                val (breakdown, _) = ScoringEngine.evaluateSheet(detected, keyMap, exam.totalItems)
+                result.copy(
+                    correctCount = breakdown.correctCount,
+                    incorrectCount = breakdown.incorrectCount,
+                    unansweredCount = breakdown.unansweredCount,
+                    needsReviewCount = breakdown.needsReviewCount,
+                    percentage = breakdown.percentage,
+                    keyVersionUsed = key.currentVersion,
+                    lastUpdatedMillis = now
+                )
+            }
+            scanDao.insertResults(updated)
+
+            val dateStr = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date(now))
+            auditDao.insertLog(
+                AuditLogEntity(
+                    examId = exam.id,
+                    eventType = "RESCORED_FROM_KEY",
+                    summary = "Rescored ${updated.size} sheets with Answer Key v${key.currentVersion}",
+                    details = "Rescored on $dateStr. Original first-scan scores preserved in record metadata.",
+                    timestampMillis = now
+                )
+            )
+            updated.size
+        }
+    }
+
+    suspend fun getExistingScanResult(examId: Long, sheetCode: String): ScanResultEntity? =
+        scanDao.getResultBySheetCode(examId, sheetCode)
+
+    suspend fun getExamById(examId: Long): ExamEntity? = examDao.getExamById(examId)
+    suspend fun getKeyForExam(examId: Long): AnswerKeyEntity? = keyDao.getKeyForExam(examId)
+    suspend fun getSheetByCode(examId: Long, sheetCode: String): AnswerSheetEntity? =
+        sheetDao.getSheetByCode(examId, sheetCode)
+
+    suspend fun saveScanResult(
+        exam: ExamEntity,
+        sheet: AnswerSheetEntity?,
+        sheetCode: String,
+        detectedAnswers: List<DetectedItemAnswer>,
+        wasManuallyCorrected: Boolean,
+        isRescanOverwrite: Boolean
+    ): Long {
+        val key = keyDao.getKeyForExam(exam.id)
+            ?: throw IllegalStateException("Answer key must be completed before saving scan scores.")
+        val keyMap = ScoringEngine.decodeKeyMap(key.answersJson)
+        val (breakdown, _) = ScoringEngine.evaluateSheet(detectedAnswers, keyMap, exam.totalItems)
+        val encodedDetected = ScoringEngine.encodeDetectedAnswers(detectedAnswers)
+        val now = System.currentTimeMillis()
+
+        return db.withTransaction {
+            val previous = scanDao.getResultBySheetCode(exam.id, sheetCode)
+            val entity = if (previous != null) {
+                previous.copy(
+                    detectedAnswersJson = encodedDetected,
+                    correctCount = breakdown.correctCount,
+                    incorrectCount = breakdown.incorrectCount,
+                    unansweredCount = breakdown.unansweredCount,
+                    needsReviewCount = breakdown.needsReviewCount,
+                    totalItems = exam.totalItems,
+                    percentage = breakdown.percentage,
+                    keyVersionUsed = key.currentVersion,
+                    wasManuallyCorrected = wasManuallyCorrected || previous.wasManuallyCorrected,
+                    lastUpdatedMillis = now
+                )
+            } else {
+                ScanResultEntity(
+                    examId = exam.id,
+                    sheetId = sheet?.id,
+                    sheetCode = sheetCode,
+                    learnerId = sheet?.learnerId,
+                    learnerName = sheet?.learnerNameSnapshot ?: "Learner ($sheetCode)",
+                    gradeSection = sheet?.gradeSectionSnapshot ?: GradeLevel.fromCode(exam.gradeLevelCode).displayName,
+                    detectedAnswersJson = encodedDetected,
+                    correctCount = breakdown.correctCount,
+                    incorrectCount = breakdown.incorrectCount,
+                    unansweredCount = breakdown.unansweredCount,
+                    needsReviewCount = breakdown.needsReviewCount,
+                    totalItems = exam.totalItems,
+                    percentage = breakdown.percentage,
+                    keyVersionUsed = key.currentVersion,
+                    originalCorrectCount = breakdown.correctCount,
+                    originalPercentage = breakdown.percentage,
+                    originalKeyVersion = key.currentVersion,
+                    wasManuallyCorrected = wasManuallyCorrected,
+                    scannedAtMillis = now,
+                    lastUpdatedMillis = now
+                )
+            }
+
+            val id = scanDao.upsertResult(entity)
+            val eventType = when {
+                isRescanOverwrite -> "SHEET_RESCANNED"
+                wasManuallyCorrected -> "MANUAL_CORRECTION"
+                else -> "SHEET_SCANNED"
+            }
+            auditDao.insertLog(
+                AuditLogEntity(
+                    examId = exam.id,
+                    sheetCode = sheetCode,
+                    eventType = eventType,
+                    summary = "${entity.learnerName} ($sheetCode): ${breakdown.correctCount}/${exam.totalItems} (${ScoringEngine.formatPercent(breakdown.percentage)})",
+                    details = buildString {
+                        append("Correct: ${breakdown.correctCount}, Incorrect: ${breakdown.incorrectCount}, Blank: ${breakdown.unansweredCount}")
+                        if (wasManuallyCorrected) append(" [Teacher verified/corrected]")
+                        if (isRescanOverwrite && previous != null) {
+                            append(" [Rescanned; previous: ${previous.correctCount}/${previous.totalItems}]")
+                        }
+                    },
+                    timestampMillis = now
+                )
+            )
+            id
+        }
+    }
+
+    suspend fun exportFullBackupJson(): String {
+        val payload = FullBackupPayload(
+            settings = settingsDataStore.getCurrentSettings(),
+            exams = examDao.getAllExamsOnce(),
+            learners = learnerDao.getAllLearnersOnce(),
+            answerSheets = sheetDao.getAllSheetsOnce(),
+            answerKeys = keyDao.getAllKeysOnce(),
+            answerKeyVersions = keyDao.getAllVersionsOnce(),
+            scanResults = scanDao.getAllScanResultsOnce(),
+            auditLogs = auditDao.getAllLogsOnce()
+        )
+        return json.encodeToString(payload)
+    }
+
+    suspend fun restoreFromBackupJson(rawJson: String): Result<FullBackupPayload> {
+        return runCatching {
+            val payload = json.decodeFromString<FullBackupPayload>(rawJson)
+            db.withTransaction {
+                examDao.deleteAllExams()
+                learnerDao.deleteAllLearners()
+
+                if (payload.learners.isNotEmpty()) learnerDao.insertLearners(payload.learners)
+                payload.exams.forEach { examDao.insertExam(it) }
+                if (payload.answerSheets.isNotEmpty()) sheetDao.insertSheets(payload.answerSheets)
+                payload.answerKeys.forEach { keyDao.upsertKey(it) }
+                if (payload.answerKeyVersions.isNotEmpty()) keyDao.insertVersions(payload.answerKeyVersions)
+                if (payload.scanResults.isNotEmpty()) scanDao.insertResults(payload.scanResults)
+                if (payload.auditLogs.isNotEmpty()) auditDao.insertLogs(payload.auditLogs)
+            }
+            settingsDataStore.updateSettings(payload.settings)
+            payload
+        }
+    }
+
+    suspend fun clearAllData() {
+        db.withTransaction {
+            examDao.deleteAllExams()
+            learnerDao.deleteAllLearners()
+        }
+    }
+}
