@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -80,8 +79,7 @@ import java.util.Locale
 @Composable
 fun LearnerManagementScreen(
     viewModel: MainViewModel,
-    onBack: () -> Unit,
-    onOpenClassRecords: (gradeCode: String, section: String) -> Unit = { _, _ -> }
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -98,21 +96,6 @@ fun LearnerManagementScreen(
     var showAddSectionDialog by remember { mutableStateOf(false) }
     var deletingLearner by remember { mutableStateOf<LearnerEntity?>(null) }
     var pendingImport by remember { mutableStateOf<ExcelWorkbookCodec.BulkClassImportData?>(null) }
-    var pendingTemplateFile by remember { mutableStateOf<java.io.File?>(null) }
-
-    val saveCsvTemplateLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri ->
-        val src = pendingTemplateFile
-        if (uri != null && src != null) {
-            val ok = ShareAndPrintHelper.copyFileToUri(context, src, uri)
-            Toast.makeText(
-                context,
-                if (ok) "CSV template saved to device" else "Failed to save CSV template",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
 
     val importFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -219,19 +202,7 @@ fun LearnerManagementScreen(
             SchoolTopBar(
                 title = "Class",
                 subtitle = "${learners.size} learners • $sectionCountTotal sections across grades",
-                onBack = onBack,
-                actions = {
-                    IconButton(
-                        onClick = {
-                            onOpenClassRecords(
-                                selectedGradeFilter?.code ?: "",
-                                if (selectedSectionFilter == "All") "" else selectedSectionFilter
-                            )
-                        }
-                    ) {
-                        Icon(Icons.Default.MenuBook, contentDescription = "Open Class Records")
-                    }
-                }
+                onBack = onBack
             )
         },
         floatingActionButton = {
@@ -259,56 +230,62 @@ fun LearnerManagementScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Actions row: Import, Add Section, CSV Template, Class Records
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // Clean Quick Actions Card: Bulk Upload CSV, CSV Template (opens Messenger directly), Add Grade & Section
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            importFileLauncher.launch(
-                                arrayOf(
-                                    "text/csv",
-                                    "text/comma-separated-values",
-                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    "application/vnd.ms-excel",
-                                    "*/*"
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                importFileLauncher.launch(
+                                    arrayOf(
+                                        "text/csv",
+                                        "text/comma-separated-values",
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        "application/vnd.ms-excel",
+                                        "*/*"
+                                    )
                                 )
-                            )
-                        },
-                        modifier = Modifier.testTag("import_learners_button")
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Bulk Upload CSV")
-                    }
-                    OutlinedButton(
-                        onClick = { showAddSectionDialog = true },
-                        modifier = Modifier.testTag("add_section_button")
-                    ) {
-                        Icon(Icons.Default.Class, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Grade & Section")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            pendingTemplateFile = ExcelWorkbookCodec.createSampleLearnersCsv(context)
-                        },
-                        modifier = Modifier.testTag("download_csv_template_button")
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("CSV Template")
-                    }
-                    OutlinedButton(onClick = {
-                        onOpenClassRecords(
-                            selectedGradeFilter?.code ?: "",
-                            if (selectedSectionFilter == "All") "" else selectedSectionFilter
-                        )
-                    }) {
-                        Icon(Icons.Default.MenuBook, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Class Records")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                            modifier = Modifier.testTag("import_learners_button")
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Bulk Upload CSV")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val template = ExcelWorkbookCodec.createSampleLearnersCsv(context)
+                                ShareAndPrintHelper.shareFileViaMessenger(
+                                    context = context,
+                                    file = template,
+                                    mimeType = "text/csv",
+                                    chooserTitle = "Send CSV Template via Messenger"
+                                )
+                            },
+                            modifier = Modifier.testTag("download_csv_template_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("CSV Template")
+                        }
+                        OutlinedButton(
+                            onClick = { showAddSectionDialog = true },
+                            modifier = Modifier.testTag("add_section_button")
+                        ) {
+                            Icon(Icons.Default.Class, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add Grade & Section")
+                        }
                     }
                 }
 
@@ -496,38 +473,6 @@ fun LearnerManagementScreen(
                 }
             },
             onDismiss = { deletingLearner = null }
-        )
-    }
-
-    pendingTemplateFile?.let { templateFile ->
-        AlertDialog(
-            onDismissRequest = { pendingTemplateFile = null },
-            title = { Text("Class & Learner CSV Template") },
-            text = {
-                Text(
-                    "Columns: Complete Name, Grade Level, Section, Learner ID (no Subject column). " +
-                        "Save to your device or open/share in Excel/Sheets to encode multiple classes and learners in bulk."
-                )
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            ShareAndPrintHelper.shareFile(context, templateFile, "text/csv", "Share Learner CSV Template")
-                            pendingTemplateFile = null
-                        }
-                    ) { Text("Share / Open") }
-                    Button(
-                        onClick = {
-                            saveCsvTemplateLauncher.launch(templateFile.name)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen)
-                    ) { Text("Save to Device") }
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { pendingTemplateFile = null }) { Text("Close") }
-            }
         )
     }
 

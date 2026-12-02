@@ -23,10 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
@@ -286,126 +284,127 @@ fun ClassRecordsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Grade Level & Section Filter
+                // Class & Subject Filters Card
                 item {
-                    SectionHeader(
-                        title = "Select Grade Level & Section",
-                        subtitle = "Automatically updates from Class learners, Examinations & Scanned sheets"
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
-                        GradeLevel.entries.forEach { g ->
-                            val count = learners.count { it.gradeLevelCode == g.code }
-                            FilterChip(
-                                selected = selectedGrade == g,
-                                onClick = {
-                                    selectedGrade = g
-                                    selectedSection = "All"
-                                    selectedExamFilterId = null
-                                    subjectViewMode = "SEPARATE"
-                                },
-                                label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
-                            )
-                        }
-                    }
-                    if (sectionsInGrade.size > 1) {
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            sectionsInGrade.forEach { sec ->
-                                val secCount = if (sec == "All") {
-                                    learners.count { it.gradeLevelCode == selectedGrade.code }
-                                } else {
-                                    learners.count {
-                                        it.gradeLevelCode == selectedGrade.code && it.section.equals(sec, ignoreCase = true)
+                            SectionHeader(
+                                title = "Select Grade Level & Section",
+                                subtitle = "Automatically updates from Class learners, Examinations & Scanned sheets"
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                GradeLevel.entries.forEach { g ->
+                                    val count = learners.count { it.gradeLevelCode == g.code }
+                                    FilterChip(
+                                        selected = selectedGrade == g,
+                                        onClick = {
+                                            selectedGrade = g
+                                            selectedSection = "All"
+                                            selectedExamFilterId = null
+                                            subjectViewMode = "SEPARATE"
+                                        },
+                                        label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
+                                    )
+                                }
+                            }
+                            if (sectionsInGrade.size > 1) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    sectionsInGrade.forEach { sec ->
+                                        val secCount = if (sec == "All") {
+                                            learners.count { it.gradeLevelCode == selectedGrade.code }
+                                        } else {
+                                            learners.count {
+                                                it.gradeLevelCode == selectedGrade.code && it.section.equals(sec, ignoreCase = true)
+                                            }
+                                        }
+                                        FilterChip(
+                                            selected = selectedSection == sec,
+                                            onClick = {
+                                                selectedSection = sec
+                                                selectedExamFilterId = null
+                                                subjectViewMode = "SEPARATE"
+                                            },
+                                            label = { Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)") }
+                                        )
                                     }
                                 }
-                                FilterChip(
-                                    selected = selectedSection == sec,
-                                    onClick = {
-                                        selectedSection = sec
-                                        selectedExamFilterId = null
-                                        subjectViewMode = "SEPARATE"
-                                    },
-                                    label = { Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)") }
-                                )
                             }
-                        }
-                    }
-                }
-
-                // Subject Grouping Controls (when 2+ subjects exist in this Grade & Section)
-                if (subjectGroups.size >= 2) {
-                    item {
-                        Text(
-                            text = "Subjects in Section (${subjectGroups.size}) — View Separately or Combined",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FilterChip(
-                                selected = subjectViewMode == "SEPARATE" && selectedExamFilterId == null,
-                                onClick = {
-                                    subjectViewMode = "SEPARATE"
-                                    selectedExamFilterId = null
-                                },
-                                label = { Text("Separate by Subject") },
-                                modifier = Modifier.testTag("class_record_separate_subjects_chip")
-                            )
-                            FilterChip(
-                                selected = subjectViewMode == "COMBINED" && selectedExamFilterId == null,
-                                onClick = {
-                                    subjectViewMode = "COMBINED"
-                                    selectedExamFilterId = null
-                                },
-                                label = { Text("Combined Matrix") },
-                                modifier = Modifier.testTag("class_record_combined_subjects_chip")
-                            )
-                            subjectGroups.forEach { (subjName, subjExams) ->
-                                val tagKey = "SUBJ:$subjName"
-                                FilterChip(
-                                    selected = subjectViewMode == tagKey && selectedExamFilterId == null,
-                                    onClick = {
-                                        subjectViewMode = tagKey
-                                        selectedExamFilterId = null
-                                    },
-                                    label = { Text("$subjName (${subjExams.size})") }
+                            if (subjectGroups.size >= 2) {
+                                Text(
+                                    text = "Subjects in Section (${subjectGroups.size}) — View Separately or Combined",
+                                    style = MaterialTheme.typography.labelLarge
                                 )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = subjectViewMode == "SEPARATE" && selectedExamFilterId == null,
+                                        onClick = {
+                                            subjectViewMode = "SEPARATE"
+                                            selectedExamFilterId = null
+                                        },
+                                        label = { Text("Separate by Subject") },
+                                        modifier = Modifier.testTag("class_record_separate_subjects_chip")
+                                    )
+                                    FilterChip(
+                                        selected = subjectViewMode == "COMBINED" && selectedExamFilterId == null,
+                                        onClick = {
+                                            subjectViewMode = "COMBINED"
+                                            selectedExamFilterId = null
+                                        },
+                                        label = { Text("Combined Matrix") },
+                                        modifier = Modifier.testTag("class_record_combined_subjects_chip")
+                                    )
+                                    subjectGroups.forEach { (subjName, subjExams) ->
+                                        val tagKey = "SUBJ:$subjName"
+                                        FilterChip(
+                                            selected = subjectViewMode == tagKey && selectedExamFilterId == null,
+                                            onClick = {
+                                                subjectViewMode = tagKey
+                                                selectedExamFilterId = null
+                                            },
+                                            label = { Text("$subjName (${subjExams.size})") }
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-                }
-
-                // Exam Filter Chips within Class
-                if (classExams.isNotEmpty()) {
-                    item {
-                        Text("Filter by Examination", style = MaterialTheme.typography.labelLarge)
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FilterChip(
-                                selected = selectedExamFilterId == null,
-                                onClick = { selectedExamFilterId = null },
-                                label = { Text("All Exams (${classExams.size})") }
-                            )
-                            classExams.forEach { ex ->
-                                FilterChip(
-                                    selected = selectedExamFilterId == ex.id,
-                                    onClick = {
-                                        selectedExamFilterId = if (selectedExamFilterId == ex.id) null else ex.id
-                                    },
-                                    label = { Text("${ex.subjectCode} ${ex.termLabel} ${ex.examTypeCode}") }
-                                )
+                            if (classExams.isNotEmpty()) {
+                                Text("Filter by Examination", style = MaterialTheme.typography.labelLarge)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = selectedExamFilterId == null,
+                                        onClick = { selectedExamFilterId = null },
+                                        label = { Text("All Exams (${classExams.size})") }
+                                    )
+                                    classExams.forEach { ex ->
+                                        FilterChip(
+                                            selected = selectedExamFilterId == ex.id,
+                                            onClick = {
+                                                selectedExamFilterId = if (selectedExamFilterId == ex.id) null else ex.id
+                                            },
+                                            label = { Text("${ex.subjectCode} ${ex.termLabel} ${ex.examTypeCode}") }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -521,29 +520,6 @@ fun ClassRecordsScreen(
                                 Icon(Icons.Default.PictureAsPdf, contentDescription = null)
                                 Spacer(Modifier.width(4.dp))
                                 Text("Save PDF")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        val file = withContext(Dispatchers.IO) {
-                                            PdfReportGenerator.generateClassRecordBookPdf(
-                                                context = context,
-                                                schoolName = settings.schoolName,
-                                                gradeLevel = selectedGrade,
-                                                sectionName = if (selectedSection == "All") "" else selectedSection,
-                                                learnerRows = buildPdfRows(),
-                                                examCount = displayedExams.size,
-                                                scannedCount = matchingResults.size,
-                                                classAveragePercent = classAverage
-                                            )
-                                        }
-                                        ShareAndPrintHelper.printPdfFile(context, file, "ClassRecord_${selectedGrade.code}")
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Default.Print, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text("Print")
                             }
                         }
                     }

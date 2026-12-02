@@ -144,12 +144,7 @@ class MainActivity : ComponentActivity() {
                     composable<LearnersRoute> {
                         LearnerManagementScreen(
                             viewModel = vm,
-                            onBack = { navController.popBackStack() },
-                            onOpenClassRecords = { gradeCode, section ->
-                                navController.navigate(
-                                    ClassRecordsRoute(gradeCode = gradeCode, section = section)
-                                )
-                            }
+                            onBack = { navController.popBackStack() }
                         )
                     }
 
@@ -162,15 +157,6 @@ class MainActivity : ComponentActivity() {
                             onGoCreateExam = { navController.navigate(ExamCreateRoute()) },
                             onGoEditExam = { examId ->
                                 navController.navigate(ExamCreateRoute(examId = examId))
-                            },
-                            onGoGenerateSheets = { examId, gradeCode, section ->
-                                navController.navigate(
-                                    SheetGeneratorRoute(
-                                        examId = examId,
-                                        gradeCode = gradeCode,
-                                        section = section
-                                    )
-                                )
                             },
                             onGoAnswerKey = { examId ->
                                 navController.navigate(AnswerKeyRoute(examId = examId))
@@ -188,15 +174,6 @@ class MainActivity : ComponentActivity() {
                             },
                             onGoReports = { examId ->
                                 navController.navigate(ReportsRoute(examId = examId))
-                            },
-                            onGoClassRecords = { gradeCode, section, examId ->
-                                navController.navigate(
-                                    ClassRecordsRoute(
-                                        gradeCode = gradeCode,
-                                        section = section,
-                                        examId = examId
-                                    )
-                                )
                             },
                             onOpenResult = { resultId ->
                                 navController.navigate(ScoreResultRoute(resultId = resultId))

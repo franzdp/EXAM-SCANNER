@@ -34,11 +34,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
@@ -105,12 +102,10 @@ fun ExamRecordsScreen(
     onBack: () -> Unit,
     onGoCreateExam: () -> Unit,
     onGoEditExam: (Long) -> Unit,
-    onGoGenerateSheets: (examId: Long, gradeCode: String, section: String) -> Unit,
     onGoAnswerKey: (Long) -> Unit,
     onGoScanner: (Long) -> Unit,
     onGoScanKey: (Long) -> Unit,
     onGoReports: (Long) -> Unit,
-    onGoClassRecords: (gradeCode: String, section: String, examId: Long) -> Unit,
     onOpenResult: (Long) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -156,7 +151,7 @@ fun ExamRecordsScreen(
                     val secText = if (active.section.isNotBlank()) " • Sec. ${active.section}" else ""
                     "${GradeLevel.fromCode(active.gradeLevelCode).displayName}$secText • ${active.termLabel} ${active.examTypeCode}"
                 } else {
-                    "Create, update, request sheets & scan examinations"
+                    "Create examinations & open exam workspace"
                 },
                 onBack = {
                     if (selectedExam != null) selectedExam = null else onBack()
@@ -177,12 +172,10 @@ fun ExamRecordsScreen(
                     viewModel = viewModel,
                     exam = activeExam,
                     onGoEditExam = { onGoEditExam(activeExam.id) },
-                    onGoGenerateSheets = { g, s -> onGoGenerateSheets(activeExam.id, g, s) },
                     onGoAnswerKey = { onGoAnswerKey(activeExam.id) },
                     onGoScanner = { onGoScanner(activeExam.id) },
                     onGoScanKey = { onGoScanKey(activeExam.id) },
                     onGoReports = { onGoReports(activeExam.id) },
-                    onGoClassRecords = { g, s -> onGoClassRecords(g, s, activeExam.id) },
                     onOpenResult = onOpenResult,
                     onRequestDelete = { deletingExam = activeExam }
                 )
@@ -191,7 +184,7 @@ fun ExamRecordsScreen(
                     EmptyStateCard(
                         icon = Icons.Default.FolderOpen,
                         title = "No Examinations Created Yet",
-                        message = "Create your first examination here to update exam details, request Excel forms, download class answer sheets, and scan papers.",
+                        message = "Create your first examination here to manage answer keys, request class answer sheets, and scan papers.",
                         actionLabel = "Create New Examination",
                         onAction = onGoCreateExam
                     )
@@ -229,46 +222,58 @@ fun ExamRecordsScreen(
                     item {
                         SectionHeader(
                             title = "Created Examinations (${filteredExams.size})",
-                            subtitle = "Select an examination to open its workspace (Update, Request, Scan & Sheets)"
+                            subtitle = "Select an examination to open its workspace"
                         )
                         Spacer(Modifier.height(6.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            subjects.forEach { s ->
-                                FilterChip(
-                                    selected = subjectFilter == s,
-                                    onClick = { subjectFilter = s },
-                                    label = { Text(s) }
-                                )
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = gradeFilter == null,
-                                onClick = { gradeFilter = null },
-                                label = { Text("All Grades") }
-                            )
-                            GradeLevel.entries.forEach { g ->
-                                FilterChip(
-                                    selected = gradeFilter == g,
-                                    onClick = { gradeFilter = g },
-                                    label = { Text(g.displayName) }
-                                )
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            terms.forEach { t ->
-                                FilterChip(
-                                    selected = termFilter == t,
-                                    onClick = { termFilter = t },
-                                    label = { Text(t) }
-                                )
-                            }
-                            ExamType.entries.forEach { et ->
-                                FilterChip(
-                                    selected = typeFilter == et,
-                                    onClick = { typeFilter = if (typeFilter == et) null else et },
-                                    label = { Text(et.code) }
-                                )
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    subjects.forEach { s ->
+                                        FilterChip(
+                                            selected = subjectFilter == s,
+                                            onClick = { subjectFilter = s },
+                                            label = { Text(s) }
+                                        )
+                                    }
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = gradeFilter == null,
+                                        onClick = { gradeFilter = null },
+                                        label = { Text("All Grades") }
+                                    )
+                                    GradeLevel.entries.forEach { g ->
+                                        FilterChip(
+                                            selected = gradeFilter == g,
+                                            onClick = { gradeFilter = g },
+                                            label = { Text(g.displayName) }
+                                        )
+                                    }
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    terms.forEach { t ->
+                                        FilterChip(
+                                            selected = termFilter == t,
+                                            onClick = { termFilter = t },
+                                            label = { Text(t) }
+                                        )
+                                    }
+                                    ExamType.entries.forEach { et ->
+                                        FilterChip(
+                                            selected = typeFilter == et,
+                                            onClick = { typeFilter = if (typeFilter == et) null else et },
+                                            label = { Text(et.code) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -311,32 +316,31 @@ fun ExamRecordsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Text(
-                                        text = "${if (hasKey) "Key Ready" else "No Key Yet"} • $scannedCount sheet(s) scanned",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (hasKey) SchoolGreen else MaterialTheme.colorScheme.error
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        OutlinedButton(onClick = { selectedExam = exam }) {
-                                            Icon(Icons.Default.FolderOpen, contentDescription = null)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Workspace")
-                                        }
-                                        OutlinedButton(onClick = { onGoEditExam(exam.id) }) {
-                                            Icon(Icons.Default.Edit, contentDescription = null)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Update")
+                                        Surface(
+                                            color = (if (hasKey) SchoolGreen else MaterialTheme.colorScheme.error).copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "${if (hasKey) "Key Ready" else "No Key Yet"} • $scannedCount sheet(s) scanned",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (hasKey) SchoolGreen else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
                                         }
                                         Button(
-                                            onClick = { onGoScanner(exam.id) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen)
+                                            onClick = { selectedExam = exam },
+                                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
+                                            modifier = Modifier.testTag("exam_open_workspace_${exam.id}")
                                         ) {
-                                            Icon(Icons.Default.CameraAlt, contentDescription = null)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Scan")
+                                            Icon(Icons.Default.FolderOpen, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Workspace")
                                         }
                                     }
                                 }
@@ -372,12 +376,10 @@ private fun ExamDetailView(
     viewModel: MainViewModel,
     exam: ExamEntity,
     onGoEditExam: () -> Unit,
-    onGoGenerateSheets: (gradeCode: String, section: String) -> Unit,
     onGoAnswerKey: () -> Unit,
     onGoScanner: () -> Unit,
     onGoScanKey: () -> Unit,
     onGoReports: () -> Unit,
-    onGoClassRecords: (gradeCode: String, section: String) -> Unit,
     onOpenResult: (Long) -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -392,7 +394,6 @@ private fun ExamDetailView(
     val sheets by viewModel.observeSheets(currentExam.id).collectAsStateWithLifecycle(initialValue = emptyList())
     val results by viewModel.observeResultsForExam(currentExam.id).collectAsStateWithLifecycle(initialValue = emptyList())
     val keyEntity by viewModel.observeKey(currentExam.id).collectAsStateWithLifecycle(initialValue = null)
-    val logs by viewModel.observeLogsForExam(currentExam.id).collectAsStateWithLifecycle(initialValue = emptyList())
 
     var targetGrade by remember(currentExam.id) {
         mutableStateOf(GradeLevel.fromCode(currentExam.gradeLevelCode))
@@ -523,59 +524,68 @@ private fun ExamDetailView(
             }
         }
 
-        // Workspace Quick Actions: Update, Scan, Answer Key, Scan AS_KEY, Reports, Class Record
+        // Workspace Quick Actions: Scan, Update, Answer Key, Scan AS_KEY, Item Analysis
         item {
-            SectionHeader(
-                title = "Examination Workspace",
-                subtitle = "Update exam details, enter or scan answer key, scan learners' answers & open class records"
-            )
-            Spacer(Modifier.height(6.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                OutlinedButton(
-                    onClick = onGoEditExam,
-                    modifier = Modifier.testTag("workspace_update_exam_button")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.Edit, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Update Exam")
-                }
-                Button(
-                    onClick = onGoScanner,
-                    colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
-                    modifier = Modifier.testTag("workspace_scan_button")
-                ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Scan Learners' Answers")
-                }
-                OutlinedButton(
-                    onClick = onGoAnswerKey,
-                    modifier = Modifier.testTag("workspace_enter_key_button")
-                ) {
-                    Icon(Icons.Default.Key, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Enter Answer Key")
-                }
-                OutlinedButton(
-                    onClick = onGoScanKey,
-                    modifier = Modifier.testTag("workspace_scan_key_button")
-                ) {
-                    Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Scan Answer Key")
-                }
-                OutlinedButton(onClick = onGoReports) {
-                    Icon(Icons.Default.Analytics, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Item Analysis")
-                }
-                OutlinedButton(onClick = { onGoClassRecords(targetGrade.code, selectedSectionArg) }) {
-                    Icon(Icons.Default.MenuBook, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Class Record")
+                    SectionHeader(
+                        title = "Examination Workspace",
+                        subtitle = "Update exam details, manage answer keys, scan learner papers & run item analysis"
+                    )
+                    Button(
+                        onClick = onGoScanner,
+                        colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("workspace_scan_button")
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scan Learners' Answers", fontWeight = FontWeight.Bold)
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onGoEditExam,
+                            modifier = Modifier.testTag("workspace_update_exam_button")
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Update Exam")
+                        }
+                        OutlinedButton(
+                            onClick = onGoAnswerKey,
+                            modifier = Modifier.testTag("workspace_enter_key_button")
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Enter Answer Key")
+                        }
+                        OutlinedButton(
+                            onClick = onGoScanKey,
+                            modifier = Modifier.testTag("workspace_scan_key_button")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Scan Answer Key")
+                        }
+                        OutlinedButton(onClick = onGoReports) {
+                            Icon(Icons.Default.Analytics, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Item Analysis")
+                        }
+                    }
                 }
             }
         }
@@ -594,7 +604,7 @@ private fun ExamDetailView(
                 ) {
                     SectionHeader(
                         title = "Request Answer Sheets (All or Specific Learners)",
-                        subtitle = "Choose grade & section, pick all or specific learners, then generate PDF with QR codes"
+                        subtitle = "Choose grade & section, pick all or specific learners, then tap to send sheets via Messenger"
                     )
 
                     FlowRow(
@@ -784,10 +794,16 @@ private fun ExamDetailView(
                                         }
                                         generatedLearnerPdf = learnerFile
                                         generatedKeyPdf = keyFile
+                                        ShareAndPrintHelper.shareFileViaMessenger(
+                                            context = context,
+                                            file = learnerFile,
+                                            mimeType = "application/pdf",
+                                            chooserTitle = "Send Requested Answer Sheets via Messenger"
+                                        )
                                         workspaceStatus = if (chosenLearners.isNotEmpty()) {
-                                            "Ready: ${res.learnerSheets.size} answer sheet(s) for ${targetGrade.displayName} ${if (selectedSectionArg.isNotBlank()) "Sec. $selectedSectionArg" else ""} + AS_KEY PDF."
+                                            "Ready: ${res.learnerSheets.size} answer sheet(s) sent via Messenger for ${targetGrade.displayName} ${if (selectedSectionArg.isNotBlank()) "Sec. $selectedSectionArg" else ""} (+ AS_KEY PDF)."
                                         } else {
-                                            "Ready: 30 numbered answer sheets + AS_KEY PDF."
+                                            "Ready: 30 numbered answer sheets sent via Messenger (+ AS_KEY PDF)."
                                         }
                                     }
                                 }
@@ -805,7 +821,7 @@ private fun ExamDetailView(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             when {
-                                isGenerating -> "Generating Answer Sheets..."
+                                isGenerating -> "Generating & Opening Messenger..."
                                 classLearners.isEmpty() -> "Request Answer Sheets (30 Numbered)"
                                 chosenLearners.isEmpty() -> "Select at least 1 Learner Above"
                                 anySelectedHasSheet && chosenLearners.size == classLearners.size ->
@@ -816,48 +832,6 @@ private fun ExamDetailView(
                                     "Request Answer Sheets (${chosenLearners.size} Selected)"
                             }
                         )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val xlsx = withContext(Dispatchers.IO) {
-                                        ExcelWorkbookCodec.generateEditableLearnerFormXlsx(
-                                            context = context,
-                                            exam = currentExam,
-                                            existingLearners = learners,
-                                            targetGradeCode = targetGrade.code,
-                                            targetSection = selectedSectionArg
-                                        )
-                                    }
-                                    ShareAndPrintHelper.shareFileViaMessenger(
-                                        context = context,
-                                        file = xlsx,
-                                        mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        chooserTitle = "Send Editable Excel Form via Messenger"
-                                    )
-                                    workspaceStatus = "Generated ${xlsx.name} and opened Messenger."
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
-                            modifier = Modifier.testTag("workspace_request_excel_button")
-                        ) {
-                            Icon(Icons.Default.Send, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Request Excel & Open Messenger")
-                        }
-
-                        OutlinedButton(
-                            onClick = { onGoGenerateSheets(targetGrade.code, selectedSectionArg) }
-                        ) {
-                            Icon(Icons.Default.Print, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Full Sheet Generator")
-                        }
                     }
 
                     if (workspaceStatus != null) {
@@ -1097,30 +1071,6 @@ private fun ExamDetailView(
                                 color = SchoolGreen
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        if (logs.isNotEmpty()) {
-            item {
-                SectionHeader(
-                    title = "Scanning & Correction History",
-                    subtitle = "Immutable audit trail for this examination"
-                )
-            }
-            items(logs.take(20), key = { it.id }) { log ->
-                val dt = SimpleDateFormat("MMM dd, hh:mm a", Locale.US).format(Date(log.timestampMillis))
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(log.summary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        if (log.details.isNotBlank()) {
-                            Text(log.details, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text(dt, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
