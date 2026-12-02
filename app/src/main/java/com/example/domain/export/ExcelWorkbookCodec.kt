@@ -6,6 +6,7 @@ import com.example.data.local.ExamEntity
 import com.example.data.local.LearnerEntity
 import com.example.data.local.ScanResultEntity
 import com.example.data.model.ClassAnalyticsSummary
+import com.example.data.model.ClassSectionConfig
 import com.example.data.model.ExamType
 import com.example.data.model.GradeLevel
 import com.example.domain.scoring.ScoringEngine
@@ -38,6 +39,11 @@ object ExcelWorkbookCodec {
         val sequenceNumber: Int?,
         val sheetCode: String,
         val learner: LearnerEntity
+    )
+
+    data class BulkClassImportData(
+        val classes: List<ClassSectionConfig>,
+        val learners: List<LearnerEntity>
     )
 
     /**
@@ -406,14 +412,17 @@ object ExcelWorkbookCodec {
         return outFile
     }
 
+    fun buildSampleLearnersCsvContent(): String =
+        "\uFEFF" +
+            "Complete Name,Grade Level,Section,Learner ID\r\n" +
+            "\"Dela Cruz, Juan M.\",Grade 5,Rizal,001\r\n" +
+            "\"Santos, Maria Clara\",Grade 5,Rizal,002\r\n" +
+            "\"Reyes, Jose P.\",Grade 6,Bonifacio,001\r\n"
+
     fun createSampleLearnersCsv(context: Context): File {
         val dir = File(context.filesDir, "exports").apply { mkdirs() }
         val file = File(dir, "Bagacay_Learners_Template.csv")
-        file.writeText(
-            "Complete Name,Grade Level,Section,Learner ID\n" +
-                "Dela Cruz, Juan M.,Grade 5,Rizal,100123450001\n" +
-                "Santos, Maria Clara,5,Rizal,100123450002\n"
-        )
+        file.writeText(buildSampleLearnersCsvContent(), Charsets.UTF_8)
         return file
     }
 
@@ -429,6 +438,21 @@ object ExcelWorkbookCodec {
             fallbackGradeCode = fallbackGradeCode,
             fallbackSection = fallbackSection
         ).map { it.learner }
+
+    fun parseBulkClassesAndLearnersFromStream(
+        inputStream: InputStream,
+        fileNameOrMime: String,
+        fallbackGradeCode: String = "1",
+        fallbackSection: String = ""
+    ): BulkClassImportData {
+        val lower = fileNameOrMime.lowercase(Locale.US)
+        val rawRows = if (lower.endsWith(".xlsx") || lower.contains("spreadsheetml")) {
+            readXlsxRows(inputStream)
+        } else {
+            readCsvRows(inputStream)
+        }
+        return mapRowsToBulkClassImport(rawRows, fallbackGradeCode, fallbackSection)
+    }
 
     fun parseLearnerFormEntriesFromStream(
         inputStream: InputStream,
@@ -446,7 +470,8 @@ object ExcelWorkbookCodec {
     }
 
     private fun readCsvRows(inputStream: InputStream): List<List<String>> {
-        val lines = BufferedReader(InputStreamReader(inputStream)).readLines()
+        val lines = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).readLines()
+            .mapIndexed { idx, s -> if (idx == 0) s.removePrefix("\uFEFF") else s }
             .filter { it.isNotBlank() }
         return lines.map { parseCsvLine(it) }
     }
@@ -562,6 +587,109 @@ object ExcelWorkbookCodec {
         }
     }
 
+    private fun mapRowsToBulkClassImport(
+        rows: List<List<String>>,
+        fallbackGradeCode: String,
+        fallbackSection: String = ""
+    ): BulkClassImportData {
+        if (rows.isEmpty()) return BulkClassImportData(emptyList(), emptyList())
+
+        val nameHeaderTokens = setOf(
+            "complete name",
+            "learner name",
+            "learners name",
+            "full name",
+            "student name",
+            "name",
+            "learner",
+            "learners"
+        )
+        val headerRowIdx = rows.indexOfFirst { cols ->
+            val lowerCells = cols.map { it.trim().removePrefix("\uFEFF").lowercase(Locale.US) }
+            val hasNameHeader = lowerCells.any { it in nameHeaderTokens }
+            val hasSecondaryHeader = lowerCells.any {
+                it == "unique number" || it == "unique sheet code" || it == "sheet code" ||
+                    it == "grade level" || it == "grade" || it == "section" ||
+                    it == "learner id" || it == "lrn" || it == "id"
+            }
+            val hasClassHeader = lowerCells.any { it == "grade level" || it == "grade" } &&
+                lowerCells.any { it == "section" }
+            hasClassHeader || (hasNameHeader && (hasSecondaryHeader || cols.count { it.isNotBlank() } <= 2))
+        }
+
+        val header = if (headerRowIdx >= 0) {
+            rows[headerRowIdx].map { it.trim().removePrefix("\uFEFF").lowercase(Locale.US) }
+        } else {
+            emptyList()
+        }
+        val dataRows = if (headerRowIdx >= 0) rows.drop(headerRowIdx + 1) else rows
+
+        val seqIdx = header.indexOfFirst { it == "unique number" || it == "no" || it == "#" || it == "number" }
+        val codeIdx = header.indexOfFirst { it.contains("sheet code") || it.contains("unique sheet") || it == "code" }
+        val nameIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it in nameHeaderTokens }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 2 else 0
+        }
+        val gradeIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it.contains("grade") }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 3 else 1
+        }
+        val sectionIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it.contains("section") }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 4 else 2
+        }
+        val idIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it.contains("learner id") || it.contains("lrn") || it == "id" }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 5 else 3
+        }
+
+        val classesMap = linkedMapOf<String, ClassSectionConfig>()
+        val learnersList = mutableListOf<LearnerEntity>()
+
+        for (cols in dataRows) {
+            val name = if (nameIdx >= 0) cols.getOrNull(nameIdx)?.trim().orEmpty() else ""
+            if (name.lowercase(Locale.US) in nameHeaderTokens) continue
+
+            val gradeRaw = if (gradeIdx >= 0) cols.getOrNull(gradeIdx)?.trim().orEmpty() else ""
+            if (gradeRaw.equals("grade level", ignoreCase = true) || gradeRaw.equals("grade", ignoreCase = true)) continue
+            val gradeLevel = if (gradeRaw.isBlank()) {
+                GradeLevel.fromCode(fallbackGradeCode)
+            } else {
+                GradeLevel.fromInput(gradeRaw)
+            }
+
+            val rawSection = if (sectionIdx >= 0) cols.getOrNull(sectionIdx)?.trim().orEmpty() else ""
+            if (rawSection.equals("section", ignoreCase = true)) continue
+            val section = rawSection.ifBlank { fallbackSection.trim() }
+
+            if (section.isNotBlank()) {
+                val classKey = "${gradeLevel.code}|${section.lowercase(Locale.US)}"
+                classesMap.putIfAbsent(classKey, ClassSectionConfig(gradeLevel.code, section))
+            }
+
+            if (name.isNotBlank()) {
+                val lrn = if (idIdx >= 0) cols.getOrNull(idIdx)?.trim().orEmpty() else ""
+                learnersList.add(
+                    LearnerEntity(
+                        fullName = name,
+                        gradeLevelCode = gradeLevel.code,
+                        section = section,
+                        learnerNumberId = lrn
+                    )
+                )
+            }
+        }
+
+        return BulkClassImportData(
+            classes = classesMap.values.toList(),
+            learners = learnersList
+        )
+    }
+
     private fun parseSequenceNumber(raw: String): Int? {
         if (raw.isBlank()) return null
         val asDouble = raw.toDoubleOrNull()
@@ -576,22 +704,24 @@ object ExcelWorkbookCodec {
     }
 
     private fun parseCsvLine(line: String): List<String> {
+        val cleanLine = line.removePrefix("\uFEFF")
+        val delimiter = detectCsvDelimiter(cleanLine)
         val result = mutableListOf<String>()
         val sb = StringBuilder()
         var inQuotes = false
         var i = 0
-        while (i < line.length) {
-            val c = line[i]
+        while (i < cleanLine.length) {
+            val c = cleanLine[i]
             when {
                 c == '"' -> {
-                    if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+                    if (inQuotes && i + 1 < cleanLine.length && cleanLine[i + 1] == '"') {
                         sb.append('"')
                         i++
                     } else {
                         inQuotes = !inQuotes
                     }
                 }
-                c == ',' && !inQuotes -> {
+                c == delimiter && !inQuotes -> {
                     result.add(sb.toString().trim())
                     sb.clear()
                 }
@@ -601,6 +731,27 @@ object ExcelWorkbookCodec {
         }
         result.add(sb.toString().trim())
         return result
+    }
+
+    private fun detectCsvDelimiter(line: String): Char {
+        var inQuotes = false
+        var commas = 0
+        var semicolons = 0
+        var tabs = 0
+        for (c in line) {
+            when (c) {
+                '"' -> inQuotes = !inQuotes
+                ',' -> if (!inQuotes) commas++
+                ';' -> if (!inQuotes) semicolons++
+                '\t' -> if (!inQuotes) tabs++
+            }
+        }
+        return when {
+            commas > 0 -> ','
+            semicolons > 0 -> ';'
+            tabs > 0 -> '\t'
+            else -> ','
+        }
     }
 
     private fun parseSharedStringsXml(bytes: ByteArray): List<String> {

@@ -178,6 +178,11 @@ class MainViewModel(val repository: ExamRepository) : ViewModel() {
 
     suspend fun importLearners(learners: List<LearnerEntity>): Int = repository.importLearners(learners)
 
+    suspend fun importClassesAndLearners(
+        classes: List<com.example.data.model.ClassSectionConfig>,
+        learners: List<LearnerEntity>
+    ): Pair<Int, Int> = repository.importClassesAndLearners(classes, learners)
+
     suspend fun importLearnerFormEntries(
         entries: List<com.example.domain.export.ExcelWorkbookCodec.ParsedLearnerFormRow>
     ): Pair<List<LearnerEntity>, Map<Long, Int>> = repository.importLearnerFormEntries(entries)

@@ -97,7 +97,22 @@ fun LearnerManagementScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showAddSectionDialog by remember { mutableStateOf(false) }
     var deletingLearner by remember { mutableStateOf<LearnerEntity?>(null) }
-    var pendingImportList by remember { mutableStateOf<List<LearnerEntity>?>(null) }
+    var pendingImport by remember { mutableStateOf<ExcelWorkbookCodec.BulkClassImportData?>(null) }
+    var pendingTemplateFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    val saveCsvTemplateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        val src = pendingTemplateFile
+        if (uri != null && src != null) {
+            val ok = ShareAndPrintHelper.copyFileToUri(context, src, uri)
+            Toast.makeText(
+                context,
+                if (ok) "CSV template saved to device" else "Failed to save CSV template",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     val importFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -114,23 +129,23 @@ fun LearnerManagementScreen(
                 val parsed = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { stream ->
-                            ExcelWorkbookCodec.parseLearnersFromStream(
+                            ExcelWorkbookCodec.parseBulkClassesAndLearnersFromStream(
                                 inputStream = stream,
                                 fileNameOrMime = "$fileName $mime",
                                 fallbackGradeCode = activeGradeCode,
                                 fallbackSection = activeSection
                             )
-                        }.orEmpty()
-                    }.getOrDefault(emptyList())
+                        }
+                    }.getOrNull() ?: ExcelWorkbookCodec.BulkClassImportData(emptyList(), emptyList())
                 }
-                if (parsed.isEmpty()) {
+                if (parsed.classes.isEmpty() && parsed.learners.isEmpty()) {
                     Toast.makeText(
                         context,
-                        "No learner names found. Upload CSV with learner names (no subject column needed).",
+                        "No classes or learner names found. Upload the CSV template (Complete Name, Grade Level, Section, Learner ID).",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    pendingImportList = parsed
+                    pendingImport = parsed
                 }
             }
         }
@@ -265,7 +280,7 @@ fun LearnerManagementScreen(
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Upload CSV / Names")
+                        Text("Bulk Upload CSV")
                     }
                     OutlinedButton(
                         onClick = { showAddSectionDialog = true },
@@ -275,10 +290,12 @@ fun LearnerManagementScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Add Grade & Section")
                     }
-                    OutlinedButton(onClick = {
-                        val template = ExcelWorkbookCodec.createSampleLearnersCsv(context)
-                        ShareAndPrintHelper.shareFile(context, template, "text/csv", "Save Learner CSV Template")
-                    }) {
+                    OutlinedButton(
+                        onClick = {
+                            pendingTemplateFile = ExcelWorkbookCodec.createSampleLearnersCsv(context)
+                        },
+                        modifier = Modifier.testTag("download_csv_template_button")
+                    ) {
                         Icon(Icons.Default.Download, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("CSV Template")
@@ -306,7 +323,7 @@ fun LearnerManagementScreen(
 
                 SectionHeader(
                     title = "1. Grade Levels & 2. Sections",
-                    subtitle = "Create classes, then add learners manually or upload CSV (names only, no subject). Unique #001+ auto-assigned."
+                    subtitle = "Create classes manually or in bulk via CSV template (no subject column). Unique #001+ auto-assigned."
                 )
 
                 // Grade Filter Chips with learner counts
@@ -482,36 +499,111 @@ fun LearnerManagementScreen(
         )
     }
 
-    pendingImportList?.let { list ->
+    pendingTemplateFile?.let { templateFile ->
         AlertDialog(
-            onDismissRequest = { pendingImportList = null },
-            title = { Text("Import ${list.size} Learners?") },
+            onDismissRequest = { pendingTemplateFile = null },
+            title = { Text("Class & Learner CSV Template") },
+            text = {
+                Text(
+                    "Columns: Complete Name, Grade Level, Section, Learner ID (no Subject column). " +
+                        "Save to your device or open/share in Excel/Sheets to encode multiple classes and learners in bulk."
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            ShareAndPrintHelper.shareFile(context, templateFile, "text/csv", "Share Learner CSV Template")
+                            pendingTemplateFile = null
+                        }
+                    ) { Text("Share / Open") }
+                    Button(
+                        onClick = {
+                            saveCsvTemplateLauncher.launch(templateFile.name)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen)
+                    ) { Text("Save to Device") }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingTemplateFile = null }) { Text("Close") }
+            }
+        )
+    }
+
+    pendingImport?.let { data ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = {
+                Text(
+                    when {
+                        data.classes.isNotEmpty() && data.learners.isNotEmpty() ->
+                            "Bulk Import ${data.classes.size} Class(es) & ${data.learners.size} Learner(s)?"
+                        data.classes.isNotEmpty() ->
+                            "Bulk Create ${data.classes.size} Class(es)?"
+                        else ->
+                            "Import ${data.learners.size} Learner(s)?"
+                    }
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Preview of first rows to import (duplicates will be skipped automatically):")
-                    list.take(5).forEach { l ->
+                    if (data.classes.isNotEmpty()) {
                         Text(
-                            "• ${l.fullName} (${GradeLevel.fromCode(l.gradeLevelCode).displayName} ${l.section})",
-                            style = MaterialTheme.typography.bodySmall
+                            "Classes (${data.classes.size}):",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val classPreview = data.classes.take(5).joinToString(", ") {
+                            "${GradeLevel.fromCode(it.gradeLevelCode).displayName} - ${it.sectionName}"
+                        }
+                        val moreClasses = if (data.classes.size > 5) " +${data.classes.size - 5} more" else ""
+                        Text(
+                            "$classPreview$moreClasses",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NavyPrimary
                         )
                     }
-                    if (list.size > 5) Text("... and ${list.size - 5} more", style = MaterialTheme.typography.labelSmall)
+                    if (data.learners.isNotEmpty()) {
+                        Text(
+                            "Learners (${data.learners.size}, duplicates skipped):",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        data.learners.take(5).forEach { l ->
+                            val secPart = if (l.section.isNotBlank()) " - ${l.section}" else ""
+                            Text(
+                                "• ${l.fullName} (${GradeLevel.fromCode(l.gradeLevelCode).displayName}$secPart)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (data.learners.size > 5) {
+                            Text("... and ${data.learners.size - 5} more", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         scope.launch {
-                            val inserted = viewModel.importLearners(list)
-                            pendingImportList = null
-                            Toast.makeText(context, "Imported $inserted new learner(s).", Toast.LENGTH_LONG).show()
+                            val (newClasses, newLearners) = viewModel.importClassesAndLearners(
+                                data.classes,
+                                data.learners
+                            )
+                            pendingImport = null
+                            Toast.makeText(
+                                context,
+                                "Created $newClasses new class(es) and imported $newLearners learner(s).",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen)
-                ) { Text("Import Learners") }
+                ) { Text("Import Now") }
             },
             dismissButton = {
-                OutlinedButton(onClick = { pendingImportList = null }) { Text("Cancel") }
+                OutlinedButton(onClick = { pendingImport = null }) { Text("Cancel") }
             }
         )
     }

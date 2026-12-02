@@ -125,4 +125,66 @@ class PureDomainLogicTest {
             )
         )
     }
+
+    @Test
+    fun `fixed sample CSV template preserves quoted comma names and aligns all 4 columns`() {
+        val templateContent = ExcelWorkbookCodec.buildSampleLearnersCsvContent()
+        val parsed = templateContent.byteInputStream(Charsets.UTF_8).use { stream ->
+            ExcelWorkbookCodec.parseBulkClassesAndLearnersFromStream(
+                inputStream = stream,
+                fileNameOrMime = "Bagacay_Learners_Template.csv"
+            )
+        }
+
+        assertEquals(2, parsed.classes.size)
+        assertEquals("5", parsed.classes[0].gradeLevelCode)
+        assertEquals("Rizal", parsed.classes[0].sectionName)
+        assertEquals("6", parsed.classes[1].gradeLevelCode)
+        assertEquals("Bonifacio", parsed.classes[1].sectionName)
+
+        assertEquals(3, parsed.learners.size)
+        assertEquals("Dela Cruz, Juan M.", parsed.learners[0].fullName)
+        assertEquals("5", parsed.learners[0].gradeLevelCode)
+        assertEquals("Rizal", parsed.learners[0].section)
+        assertEquals("001", parsed.learners[0].learnerNumberId)
+
+        assertEquals("Santos, Maria Clara", parsed.learners[1].fullName)
+        assertEquals("5", parsed.learners[1].gradeLevelCode)
+        assertEquals("Rizal", parsed.learners[1].section)
+        assertEquals("002", parsed.learners[1].learnerNumberId)
+
+        assertEquals("Reyes, Jose P.", parsed.learners[2].fullName)
+        assertEquals("6", parsed.learners[2].gradeLevelCode)
+        assertEquals("Bonifacio", parsed.learners[2].section)
+        assertEquals("001", parsed.learners[2].learnerNumberId)
+    }
+
+    @Test
+    fun `bulk CSV import supports class-only rows and semicolon delimiter`() {
+        val bulkCsv = """
+            Complete Name;Grade Level;Section;Learner ID
+            ;Grade 3;Mabini;
+            ;Grade 4;Luna;
+            "Cruz, Elena";Grade 5;Rizal;105
+        """.trimIndent()
+
+        val parsed = bulkCsv.byteInputStream(Charsets.UTF_8).use { stream ->
+            ExcelWorkbookCodec.parseBulkClassesAndLearnersFromStream(
+                inputStream = stream,
+                fileNameOrMime = "bulk_classes.csv"
+            )
+        }
+
+        assertEquals(3, parsed.classes.size)
+        assertEquals("3", parsed.classes[0].gradeLevelCode)
+        assertEquals("Mabini", parsed.classes[0].sectionName)
+        assertEquals("4", parsed.classes[1].gradeLevelCode)
+        assertEquals("Luna", parsed.classes[1].sectionName)
+        assertEquals("5", parsed.classes[2].gradeLevelCode)
+        assertEquals("Rizal", parsed.classes[2].sectionName)
+
+        assertEquals(1, parsed.learners.size)
+        assertEquals("Cruz, Elena", parsed.learners[0].fullName)
+        assertEquals("105", parsed.learners[0].learnerNumberId)
+    }
 }

@@ -244,23 +244,54 @@ class ExamRepository(
     }
 
     suspend fun importLearners(learners: List<LearnerEntity>): Int {
+        return importClassesAndLearners(emptyList(), learners).second
+    }
+
+    /**
+     * Bulk creates classes (Grade Level + Section) and imports non-duplicate learners from CSV/Excel.
+     * Returns Pair(newClassesCreated, newLearnersInserted).
+     */
+    suspend fun importClassesAndLearners(
+        classes: List<ClassSectionConfig>,
+        learners: List<LearnerEntity>
+    ): Pair<Int, Int> {
+        val currentSettings = settingsDataStore.getCurrentSettings()
+        val existingSections = currentSettings.classSections.toMutableList()
+        var newClassesCount = 0
+
+        val allCandidateSections = (
+            classes.map { it.gradeLevelCode to it.sectionName.trim() } +
+                learners.mapNotNull { l -> l.section.trim().takeIf { it.isNotBlank() }?.let { l.gradeLevelCode to it } }
+            ).filter { it.second.isNotBlank() }
+
+        for ((gradeCode, secName) in allCandidateSections) {
+            val alreadyExists = existingSections.any {
+                it.gradeLevelCode == gradeCode && it.sectionName.equals(secName, ignoreCase = true)
+            }
+            if (!alreadyExists) {
+                existingSections.add(ClassSectionConfig(gradeCode, secName))
+                newClassesCount++
+            }
+        }
+        if (newClassesCount > 0) {
+            settingsDataStore.updateSettings(currentSettings.copy(classSections = existingSections))
+        }
+
         val existing = learnerDao.getAllLearnersOnce()
         val existingKeys = existing.map {
             "${it.fullName.trim().lowercase(Locale.US)}|${it.gradeLevelCode}|${it.section.trim().lowercase(Locale.US)}"
         }.toMutableSet()
 
         val uniqueToInsert = learners.filter { candidate ->
-            val key = "${candidate.fullName.trim().lowercase(Locale.US)}|${candidate.gradeLevelCode}|${candidate.section.trim().lowercase(Locale.US)}"
-            existingKeys.add(key)
+            candidate.fullName.isNotBlank() && run {
+                val key = "${candidate.fullName.trim().lowercase(Locale.US)}|${candidate.gradeLevelCode}|${candidate.section.trim().lowercase(Locale.US)}"
+                existingKeys.add(key)
+            }
         }
         if (uniqueToInsert.isNotEmpty()) {
             learnerDao.insertLearners(uniqueToInsert)
-            uniqueToInsert
-                .mapNotNull { l -> l.section.trim().takeIf { it.isNotBlank() }?.let { l.gradeLevelCode to it } }
-                .distinct()
-                .forEach { (gCode, sec) -> addClassSection(gCode, sec) }
         }
-        return uniqueToInsert.size
+        return newClassesCount to uniqueToInsert.size
     }
 
     suspend fun deleteLearner(learnerId: Long) {

@@ -242,17 +242,6 @@ fun DashboardScreen(
                         if (isWide) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
                                 FrontpageModuleCard(
-                                    title = "Examinations",
-                                    subtitle = "Create, update, request & scan",
-                                    count = stats.totalExams.toString(),
-                                    icon = Icons.Default.Description,
-                                    accentColor = NavyPrimary,
-                                    onClick = onExaminations,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("card_examinations")
-                                )
-                                FrontpageModuleCard(
                                     title = "Class",
                                     subtitle = "Grade levels, sections & #001 learners",
                                     count = stats.totalLearners.toString(),
@@ -262,6 +251,17 @@ fun DashboardScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("card_class")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Examinations",
+                                    subtitle = "Create, update, request & scan",
+                                    count = stats.totalExams.toString(),
+                                    icon = Icons.Default.Description,
+                                    accentColor = NavyPrimary,
+                                    onClick = onExaminations,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_examinations")
                                 )
                                 FrontpageModuleCard(
                                     title = "Sheets Scanned",
@@ -302,17 +302,6 @@ fun DashboardScreen(
                         } else {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
                                 FrontpageModuleCard(
-                                    title = "Examinations",
-                                    subtitle = "Update, request & scan",
-                                    count = stats.totalExams.toString(),
-                                    icon = Icons.Default.Description,
-                                    accentColor = NavyPrimary,
-                                    onClick = onExaminations,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("card_examinations")
-                                )
-                                FrontpageModuleCard(
                                     title = "Class",
                                     subtitle = "Grades, sections & #001",
                                     count = stats.totalLearners.toString(),
@@ -322,6 +311,17 @@ fun DashboardScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("card_class")
+                                )
+                                FrontpageModuleCard(
+                                    title = "Examinations",
+                                    subtitle = "Update, request & scan",
+                                    count = stats.totalExams.toString(),
+                                    icon = Icons.Default.Description,
+                                    accentColor = NavyPrimary,
+                                    onClick = onExaminations,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("card_examinations")
                                 )
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = rowSpacing) {
@@ -377,9 +377,9 @@ fun DashboardScreen(
                             EmptyStateCard(
                                 icon = Icons.Default.History,
                                 title = "No Recent Activity Yet",
-                                message = "Tap Examinations to create an exam, or tap Class to register grade levels, sections, and learners.",
-                                actionLabel = "Open Examinations",
-                                onAction = onExaminations
+                                message = "Tap Class to register grade levels, sections & learners, or tap Examinations to create an exam.",
+                                actionLabel = "Open Class",
+                                onAction = onLearners
                             )
                         }
                     }
