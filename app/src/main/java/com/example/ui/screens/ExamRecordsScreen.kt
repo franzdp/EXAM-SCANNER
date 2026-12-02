@@ -16,13 +16,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Analytics
@@ -42,6 +45,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,9 +54,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -454,6 +460,22 @@ private fun ExamDetailView(
     val learnerSheets = sheets.filter { !it.isAnswerKeySheet }
     val selectedSectionArg = if (targetSection == "All") "" else targetSection
 
+    val selectedLearnerIds = remember(currentExam.id, targetGrade, targetSection) {
+        mutableStateListOf<Long>()
+    }
+    var hasInitializedLearnerSelection by remember(currentExam.id, targetGrade, targetSection) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(classLearners, currentExam.id, targetGrade, targetSection) {
+        val validIds = classLearners.map { it.id }.toSet()
+        selectedLearnerIds.retainAll { it in validIds }
+        if (!hasInitializedLearnerSelection && classLearners.isNotEmpty()) {
+            selectedLearnerIds.clear()
+            selectedLearnerIds.addAll(classLearners.map { it.id })
+            hasInitializedLearnerSelection = true
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -505,7 +527,7 @@ private fun ExamDetailView(
         item {
             SectionHeader(
                 title = "Examination Workspace",
-                subtitle = "Update exam settings, scan papers, edit answer key & view class records"
+                subtitle = "Update exam details, enter or scan answer key, scan learners' answers & open class records"
             )
             Spacer(Modifier.height(6.dp))
             FlowRow(
@@ -518,7 +540,7 @@ private fun ExamDetailView(
                 ) {
                     Icon(Icons.Default.Edit, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Update")
+                    Text("Update Exam")
                 }
                 Button(
                     onClick = onGoScanner,
@@ -527,22 +549,28 @@ private fun ExamDetailView(
                 ) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Scan Sheets")
+                    Text("Scan Learners' Answers")
                 }
-                OutlinedButton(onClick = onGoAnswerKey) {
+                OutlinedButton(
+                    onClick = onGoAnswerKey,
+                    modifier = Modifier.testTag("workspace_enter_key_button")
+                ) {
                     Icon(Icons.Default.Key, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Answer Key")
+                    Text("Enter Answer Key")
                 }
-                OutlinedButton(onClick = onGoScanKey) {
+                OutlinedButton(
+                    onClick = onGoScanKey,
+                    modifier = Modifier.testTag("workspace_scan_key_button")
+                ) {
                     Icon(Icons.Default.QrCodeScanner, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Scan AS_KEY")
+                    Text("Scan Answer Key")
                 }
                 OutlinedButton(onClick = onGoReports) {
                     Icon(Icons.Default.Analytics, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Reports")
+                    Text("Item Analysis")
                 }
                 OutlinedButton(onClick = { onGoClassRecords(targetGrade.code, selectedSectionArg) }) {
                     Icon(Icons.Default.MenuBook, contentDescription = null)
@@ -552,7 +580,7 @@ private fun ExamDetailView(
             }
         }
 
-        // Integrated Class Selector (Grade & Section) -> Request Excel & Download Answer Sheets
+        // Integrated Class Selector (Grade & Section) -> Request Answer Sheets (All or Specific Learners)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -565,8 +593,8 @@ private fun ExamDetailView(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SectionHeader(
-                        title = "Select Class (Grade Level & Section)",
-                        subtitle = "Integrated with Class — choose which grade & section to give this exam"
+                        title = "Request Answer Sheets (All or Specific Learners)",
+                        subtitle = "Choose grade & section, pick all or specific learners, then generate PDF with QR codes"
                     )
 
                     FlowRow(
@@ -615,34 +643,108 @@ private fun ExamDetailView(
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             val secLabel = if (targetSection == "All") "All Sections" else "Sec. $targetSection"
-                            Text(
-                                text = "${targetGrade.displayName} ($secLabel) • ${classLearners.size} learner(s) registered",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = NavyPrimary
-                            )
-                            if (classLearners.isNotEmpty()) {
-                                val preview = classLearners.take(4).mapIndexed { idx, l ->
-                                    "${String.format(Locale.US, "%03d", idx + 1)} ${l.fullName}"
-                                }.joinToString(", ")
-                                val more = if (classLearners.size > 4) " +${classLearners.size - 4} more" else ""
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "$preview$more",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "${targetGrade.displayName} ($secLabel) • ${classLearners.size} learner(s)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NavyPrimary,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (classLearners.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                selectedLearnerIds.clear()
+                                                selectedLearnerIds.addAll(classLearners.map { it.id })
+                                            },
+                                            modifier = Modifier.testTag("select_all_learners_sheets_button")
+                                        ) {
+                                            Text("Select All")
+                                        }
+                                        TextButton(
+                                            onClick = { selectedLearnerIds.clear() },
+                                            modifier = Modifier.testTag("clear_learners_sheets_button")
+                                        ) {
+                                            Text("Clear")
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (classLearners.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    classLearners.forEachIndexed { idx, learner ->
+                                        val isChecked = learner.id in selectedLearnerIds
+                                        val hasExistingSheet = learnerSheets.any { it.learnerId == learner.id }
+                                        val uniqueNo = String.format(Locale.US, "%03d", idx + 1)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    if (isChecked) selectedLearnerIds.remove(learner.id)
+                                                    else selectedLearnerIds.add(learner.id)
+                                                }
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                onCheckedChange = { checked ->
+                                                    if (checked) {
+                                                        if (learner.id !in selectedLearnerIds) selectedLearnerIds.add(learner.id)
+                                                    } else {
+                                                        selectedLearnerIds.remove(learner.id)
+                                                    }
+                                                }
+                                            )
+                                            Text(
+                                                text = "#$uniqueNo ${learner.fullName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (hasExistingSheet) {
+                                                Surface(
+                                                    color = SchoolGreen.copy(alpha = 0.14f),
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Sheet Ready",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = SchoolGreen,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
                                 Text(
-                                    text = "No learners in this section yet — downloading will generate 30 numbered sheets or you can request/upload via Excel.",
+                                    text = "No learners in this section yet — requesting will generate 30 numbered sheets, or add learners in Class first.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
+
+                    val chosenLearners = classLearners.filter { it.id in selectedLearnerIds }
+                    val anySelectedHasSheet = chosenLearners.any { cl -> learnerSheets.any { it.learnerId == cl.id } }
 
                     Button(
                         onClick = {
@@ -654,7 +756,7 @@ private fun ExamDetailView(
                                 when (
                                     val res = viewModel.generateSheets(
                                         exam = currentExam,
-                                        selectedLearners = classLearners,
+                                        selectedLearners = chosenLearners,
                                         unassignedCount = unassignedCount,
                                         preferredSequenceByLearnerId = seqMap
                                     )
@@ -682,8 +784,8 @@ private fun ExamDetailView(
                                         }
                                         generatedLearnerPdf = learnerFile
                                         generatedKeyPdf = keyFile
-                                        workspaceStatus = if (classLearners.isNotEmpty()) {
-                                            "Ready: ${res.learnerSheets.size} personalized answer sheet(s) for ${targetGrade.displayName} ${if (selectedSectionArg.isNotBlank()) "Sec. $selectedSectionArg" else ""} + AS_KEY PDF."
+                                        workspaceStatus = if (chosenLearners.isNotEmpty()) {
+                                            "Ready: ${res.learnerSheets.size} answer sheet(s) for ${targetGrade.displayName} ${if (selectedSectionArg.isNotBlank()) "Sec. $selectedSectionArg" else ""} + AS_KEY PDF."
                                         } else {
                                             "Ready: 30 numbered answer sheets + AS_KEY PDF."
                                         }
@@ -692,7 +794,7 @@ private fun ExamDetailView(
                                 isGenerating = false
                             }
                         },
-                        enabled = !isGenerating,
+                        enabled = !isGenerating && (classLearners.isEmpty() || chosenLearners.isNotEmpty()),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
@@ -702,9 +804,17 @@ private fun ExamDetailView(
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (isGenerating) "Generating Answer Sheets..."
-                            else if (classLearners.isNotEmpty()) "Download Answer Sheets (${classLearners.size} Learners)"
-                            else "Download Answer Sheets (30 Numbered)"
+                            when {
+                                isGenerating -> "Generating Answer Sheets..."
+                                classLearners.isEmpty() -> "Request Answer Sheets (30 Numbered)"
+                                chosenLearners.isEmpty() -> "Select at least 1 Learner Above"
+                                anySelectedHasSheet && chosenLearners.size == classLearners.size ->
+                                    "Request Another Set (All ${chosenLearners.size} Learners)"
+                                anySelectedHasSheet ->
+                                    "Request Another Set (${chosenLearners.size} Selected)"
+                                else ->
+                                    "Request Answer Sheets (${chosenLearners.size} Selected)"
+                            }
                         )
                     }
 

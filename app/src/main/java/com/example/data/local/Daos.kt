@@ -89,6 +89,9 @@ interface AnswerSheetDao {
 
     @Query("DELETE FROM answer_sheets WHERE examId = :examId AND isAnswerKeySheet = 0")
     suspend fun deleteLearnerSheetsForExam(examId: Long)
+
+    @Query("UPDATE answer_sheets SET learnerNameSnapshot = :fullName, gradeSectionSnapshot = :gradeSection WHERE learnerId = :learnerId AND isAnswerKeySheet = 0")
+    suspend fun syncLearnerSnapshot(learnerId: Long, fullName: String, gradeSection: String)
 }
 
 @Dao
@@ -152,6 +155,9 @@ interface ScanResultDao {
 
     @Query("DELETE FROM scan_results WHERE id = :resultId")
     suspend fun deleteResultById(resultId: Long)
+
+    @Query("UPDATE scan_results SET learnerName = :fullName, gradeSection = :gradeSection WHERE learnerId = :learnerId")
+    suspend fun syncLearnerSnapshot(learnerId: Long, fullName: String, gradeSection: String)
 }
 
 @Dao

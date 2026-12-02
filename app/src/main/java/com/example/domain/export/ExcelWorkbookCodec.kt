@@ -417,13 +417,24 @@ object ExcelWorkbookCodec {
         return file
     }
 
-    fun parseLearnersFromStream(inputStream: InputStream, fileNameOrMime: String): List<LearnerEntity> =
-        parseLearnerFormEntriesFromStream(inputStream, fileNameOrMime, fallbackGradeCode = "1").map { it.learner }
+    fun parseLearnersFromStream(
+        inputStream: InputStream,
+        fileNameOrMime: String,
+        fallbackGradeCode: String = "1",
+        fallbackSection: String = ""
+    ): List<LearnerEntity> =
+        parseLearnerFormEntriesFromStream(
+            inputStream = inputStream,
+            fileNameOrMime = fileNameOrMime,
+            fallbackGradeCode = fallbackGradeCode,
+            fallbackSection = fallbackSection
+        ).map { it.learner }
 
     fun parseLearnerFormEntriesFromStream(
         inputStream: InputStream,
         fileNameOrMime: String,
-        fallbackGradeCode: String
+        fallbackGradeCode: String,
+        fallbackSection: String = ""
     ): List<ParsedLearnerFormRow> {
         val lower = fileNameOrMime.lowercase(Locale.US)
         val rawRows = if (lower.endsWith(".xlsx") || lower.contains("spreadsheetml")) {
@@ -431,7 +442,7 @@ object ExcelWorkbookCodec {
         } else {
             readCsvRows(inputStream)
         }
-        return mapRowsToLearnerFormEntries(rawRows, fallbackGradeCode)
+        return mapRowsToLearnerFormEntries(rawRows, fallbackGradeCode, fallbackSection)
     }
 
     private fun readCsvRows(inputStream: InputStream): List<List<String>> {
@@ -465,21 +476,32 @@ object ExcelWorkbookCodec {
 
     private fun mapRowsToLearnerFormEntries(
         rows: List<List<String>>,
-        fallbackGradeCode: String
+        fallbackGradeCode: String,
+        fallbackSection: String = ""
     ): List<ParsedLearnerFormRow> {
         if (rows.isEmpty()) return emptyList()
 
-        // Find the column header row (match individual column titles so instruction banners at the top are skipped)
+        val nameHeaderTokens = setOf(
+            "complete name",
+            "learner name",
+            "learners name",
+            "full name",
+            "student name",
+            "name",
+            "learner",
+            "learners"
+        )
+
+        // Find the column header row (supports both multi-column forms and simple name-only CSVs; never requires subject)
         val headerRowIdx = rows.indexOfFirst { cols ->
             val lowerCells = cols.map { it.trim().lowercase(Locale.US) }
-            val hasNameHeader = lowerCells.any {
-                it == "complete name" || it == "learner name" || it == "full name" || it == "name"
-            }
+            val hasNameHeader = lowerCells.any { it in nameHeaderTokens }
             val hasSecondaryHeader = lowerCells.any {
                 it == "unique number" || it == "unique sheet code" || it == "sheet code" ||
-                    it == "grade level" || it == "grade" || it == "section"
+                    it == "grade level" || it == "grade" || it == "section" ||
+                    it == "learner id" || it == "lrn" || it == "id"
             }
-            hasNameHeader && hasSecondaryHeader
+            hasNameHeader && (hasSecondaryHeader || cols.count { it.isNotBlank() } <= 2)
         }
 
         val header = if (headerRowIdx >= 0) {
@@ -491,31 +513,41 @@ object ExcelWorkbookCodec {
 
         val seqIdx = header.indexOfFirst { it == "unique number" || it == "no" || it == "#" || it == "number" }
         val codeIdx = header.indexOfFirst { it.contains("sheet code") || it.contains("unique sheet") || it == "code" }
-        val nameIdx = header.indexOfFirst { it == "complete name" || it == "learner name" || it == "full name" || it == "name" }
+        val nameIdx = header.indexOfFirst { it in nameHeaderTokens }
             .takeIf { it >= 0 } ?: if (seqIdx >= 0 || codeIdx >= 0) 2 else 0
-        val gradeIdx = header.indexOfFirst { it.contains("grade") }
-            .takeIf { it >= 0 } ?: if (seqIdx >= 0 || codeIdx >= 0) 3 else 1
-        val sectionIdx = header.indexOfFirst { it.contains("section") }
-            .takeIf { it >= 0 } ?: if (seqIdx >= 0 || codeIdx >= 0) 4 else 2
-        val idIdx = header.indexOfFirst { it.contains("learner id") || it.contains("lrn") || it == "id" }
-            .takeIf { it >= 0 } ?: if (seqIdx >= 0 || codeIdx >= 0) 5 else 3
+        val gradeIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it.contains("grade") }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 3 else 1
+        }
+        val sectionIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it.contains("section") }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 4 else 2
+        }
+        val idIdx = if (headerRowIdx >= 0) {
+            header.indexOfFirst { it.contains("learner id") || it.contains("lrn") || it == "id" }
+        } else {
+            if (seqIdx >= 0 || codeIdx >= 0) 5 else 3
+        }
 
         return dataRows.mapNotNull { cols ->
             val name = cols.getOrNull(nameIdx)?.trim().orEmpty()
-            if (name.isBlank()) return@mapNotNull null
+            if (name.isBlank() || name.lowercase(Locale.US) in nameHeaderTokens) return@mapNotNull null
 
             val rawSeq = if (seqIdx >= 0) cols.getOrNull(seqIdx)?.trim().orEmpty() else ""
             val rawCode = if (codeIdx >= 0) cols.getOrNull(codeIdx)?.trim().orEmpty() else ""
             val parsedSeq = parseSequenceNumber(rawSeq) ?: parseSequenceFromCode(rawCode)
 
-            val gradeRaw = cols.getOrNull(gradeIdx)?.trim().orEmpty()
+            val gradeRaw = if (gradeIdx >= 0) cols.getOrNull(gradeIdx)?.trim().orEmpty() else ""
             val gradeLevel = if (gradeRaw.isBlank()) {
                 GradeLevel.fromCode(fallbackGradeCode)
             } else {
                 GradeLevel.fromInput(gradeRaw)
             }
-            val section = cols.getOrNull(sectionIdx)?.trim().orEmpty()
-            val lrn = cols.getOrNull(idIdx)?.trim().orEmpty()
+            val rawSection = if (sectionIdx >= 0) cols.getOrNull(sectionIdx)?.trim().orEmpty() else ""
+            val section = rawSection.ifBlank { fallbackSection.trim() }
+            val lrn = if (idIdx >= 0) cols.getOrNull(idIdx)?.trim().orEmpty() else ""
 
             ParsedLearnerFormRow(
                 sequenceNumber = parsedSeq,

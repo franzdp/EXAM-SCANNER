@@ -353,4 +353,36 @@ class OmrAndScoringTest {
             assertTrue(sheet2.contains("Priority Items Requiring Review or Reteaching"))
         }
     }
+
+    @Test
+    fun `name-only CSV without subject imports cleanly using selected class grade and section`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val sampleCsv = ExcelWorkbookCodec.createSampleLearnersCsv(context)
+        assertTrue(!sampleCsv.readLines().first().contains("Subject", ignoreCase = true))
+
+        val namesOnlyCsv = """
+            Complete Name
+            "Dela Cruz, Juan"
+            Maria Clara Santos
+            "Reyes, Jose P."
+        """.trimIndent()
+
+        val parsed = namesOnlyCsv.byteInputStream(Charsets.UTF_8).use { stream ->
+            ExcelWorkbookCodec.parseLearnersFromStream(
+                inputStream = stream,
+                fileNameOrMime = "grade5_rizal_names.csv",
+                fallbackGradeCode = "5",
+                fallbackSection = "Rizal"
+            )
+        }
+
+        assertEquals(3, parsed.size)
+        assertEquals("Dela Cruz, Juan", parsed[0].fullName)
+        assertEquals("5", parsed[0].gradeLevelCode)
+        assertEquals("Rizal", parsed[0].section)
+        assertEquals("Maria Clara Santos", parsed[1].fullName)
+        assertEquals("Rizal", parsed[1].section)
+        assertEquals("Reyes, Jose P.", parsed[2].fullName)
+        assertEquals("5", parsed[2].gradeLevelCode)
+    }
 }

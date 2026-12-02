@@ -228,7 +228,13 @@ class ExamRepository(
         val id = if (learner.id == 0L) {
             learnerDao.insertLearner(learner)
         } else {
-            learnerDao.updateLearner(learner)
+            val gradeLabel = GradeLevel.fromCode(learner.gradeLevelCode).displayName
+            val gradeSection = if (learner.section.isNotBlank()) "$gradeLabel - ${learner.section.trim()}" else gradeLabel
+            db.withTransaction {
+                learnerDao.updateLearner(learner)
+                sheetDao.syncLearnerSnapshot(learner.id, learner.fullName.trim(), gradeSection)
+                scanDao.syncLearnerSnapshot(learner.id, learner.fullName.trim(), gradeSection)
+            }
             learner.id
         }
         if (learner.section.isNotBlank()) {
@@ -568,9 +574,25 @@ class ExamRepository(
         val now = System.currentTimeMillis()
 
         return db.withTransaction {
+            val resolvedLearnerId = sheet?.learnerId ?: sheet?.learnerNameSnapshot?.let { snap ->
+                learnerDao.getAllLearnersOnce().firstOrNull {
+                    it.gradeLevelCode == exam.gradeLevelCode &&
+                        it.fullName.equals(snap.trim(), ignoreCase = true)
+                }?.id
+            }
+            val resolvedName = sheet?.learnerNameSnapshot ?: "Learner ($sheetCode)"
+            val resolvedGradeSection = sheet?.gradeSectionSnapshot ?: buildString {
+                append(GradeLevel.fromCode(exam.gradeLevelCode).displayName)
+                if (exam.section.isNotBlank()) append(" - ${exam.section}")
+            }
+
             val previous = scanDao.getResultBySheetCode(exam.id, sheetCode)
             val entity = if (previous != null) {
                 previous.copy(
+                    sheetId = sheet?.id ?: previous.sheetId,
+                    learnerId = resolvedLearnerId ?: previous.learnerId,
+                    learnerName = if (sheet != null) resolvedName else previous.learnerName,
+                    gradeSection = if (sheet != null) resolvedGradeSection else previous.gradeSection,
                     detectedAnswersJson = encodedDetected,
                     correctCount = breakdown.correctCount,
                     incorrectCount = breakdown.incorrectCount,
@@ -587,9 +609,9 @@ class ExamRepository(
                     examId = exam.id,
                     sheetId = sheet?.id,
                     sheetCode = sheetCode,
-                    learnerId = sheet?.learnerId,
-                    learnerName = sheet?.learnerNameSnapshot ?: "Learner ($sheetCode)",
-                    gradeSection = sheet?.gradeSectionSnapshot ?: GradeLevel.fromCode(exam.gradeLevelCode).displayName,
+                    learnerId = resolvedLearnerId,
+                    learnerName = resolvedName,
+                    gradeSection = resolvedGradeSection,
                     detectedAnswersJson = encodedDetected,
                     correctCount = breakdown.correctCount,
                     incorrectCount = breakdown.incorrectCount,

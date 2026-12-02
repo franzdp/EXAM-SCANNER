@@ -1,0 +1,128 @@
+package com.example
+
+import com.example.data.local.ExamEntity
+import com.example.data.model.DetectedItemAnswer
+import com.example.data.model.ExamType
+import com.example.data.model.GradeLevel
+import com.example.data.model.QuestionType
+import com.example.domain.export.ExcelWorkbookCodec
+import com.example.domain.scoring.ScoringEngine
+import com.example.domain.scoring.SheetCodeGenerator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PureDomainLogicTest {
+
+    @Test
+    fun `name-only CSV without subject imports learners cleanly using selected grade and section`() {
+        val namesOnlyCsv = """
+            Complete Name
+            "Dela Cruz, Juan"
+            Maria Clara Santos
+            "Reyes, Jose P."
+        """.trimIndent()
+
+        val parsed = namesOnlyCsv.byteInputStream(Charsets.UTF_8).use { stream ->
+            ExcelWorkbookCodec.parseLearnersFromStream(
+                inputStream = stream,
+                fileNameOrMime = "grade5_rizal_names.csv",
+                fallbackGradeCode = "5",
+                fallbackSection = "Rizal"
+            )
+        }
+
+        assertEquals(3, parsed.size)
+        assertEquals("Dela Cruz, Juan", parsed[0].fullName)
+        assertEquals("5", parsed[0].gradeLevelCode)
+        assertEquals("Rizal", parsed[0].section)
+        assertEquals("Maria Clara Santos", parsed[1].fullName)
+        assertEquals("Rizal", parsed[1].section)
+        assertEquals("Reyes, Jose P.", parsed[2].fullName)
+        assertEquals("5", parsed[2].gradeLevelCode)
+    }
+
+    @Test
+    fun `name-only CSV ignores Grade and Section header row and supports multi-column CSV without subject`() {
+        val csvWithoutSubject = """
+            Complete Name,Grade Level,Section,Learner ID
+            "Alvarez, Pedro",Grade 4,Mabini,4001
+            "Bautista, Ana",4,Mabini,4002
+        """.trimIndent()
+
+        val parsed = csvWithoutSubject.byteInputStream(Charsets.UTF_8).use { stream ->
+            ExcelWorkbookCodec.parseLearnersFromStream(
+                inputStream = stream,
+                fileNameOrMime = "learners.csv",
+                fallbackGradeCode = "1",
+                fallbackSection = "Fallback"
+            )
+        }
+
+        assertEquals(2, parsed.size)
+        assertEquals("Alvarez, Pedro", parsed[0].fullName)
+        assertEquals("4", parsed[0].gradeLevelCode)
+        assertEquals("Mabini", parsed[0].section)
+        assertEquals("4001", parsed[0].learnerNumberId)
+        assertEquals("Bautista, Ana", parsed[1].fullName)
+        assertEquals("4", parsed[1].gradeLevelCode)
+        assertEquals("Mabini", parsed[1].section)
+        assertEquals("4002", parsed[1].learnerNumberId)
+    }
+
+    @Test
+    fun `sheet code generator and scoring engine work accurately`() {
+        assertEquals(
+            "SCI5_T1ST2_001",
+            SheetCodeGenerator.generateLearnerSheetCode("SCI", GradeLevel.GRADE_5, "Term 1", ExamType.ST2, 1)
+        )
+        val key = (1..10).associateWith { "A" }
+        val detected = (1..10).map { idx ->
+            DetectedItemAnswer(idx, QuestionType.MCQ, if (idx <= 8) "A" else "B")
+        }
+        val (breakdown, _) = ScoringEngine.evaluateSheet(detected, key, 10)
+        assertEquals(8, breakdown.correctCount)
+        assertEquals(2, breakdown.incorrectCount)
+        assertEquals(80.0f, breakdown.percentage, 0.01f)
+    }
+
+    @Test
+    fun `detectExamMismatch flags wrong subject paper scanned`() {
+        val scienceExam = ExamEntity(
+            id = 1L,
+            examUuid = "uuid-sci",
+            schoolName = "BAGACAY ELEMENTARY SCHOOL",
+            teacherName = "Teacher A",
+            subjectName = "Science",
+            subjectCode = "SCI",
+            gradeLevelCode = "5",
+            section = "Rizal",
+            termLabel = "Term 1",
+            examTypeCode = "ST2",
+            mcqCount = 30,
+            mcqChoicesCount = 4,
+            tfCount = 10,
+            totalItems = 40,
+            layoutType = "STANDARD",
+            examDateMillis = 1_700_000_000_000L
+        )
+        val englishExam = scienceExam.copy(id = 2L, examUuid = "uuid-eng", subjectName = "English", subjectCode = "ENG")
+        val mismatch = SheetCodeGenerator.detectExamMismatch(
+            expectedExam = scienceExam,
+            qrPayload = SheetCodeGenerator.ParsedQrPayload(examId = 2L, sheetCode = "ENG5_T1ST2_001"),
+            detectedExam = englishExam
+        )
+        assertNotNull(mismatch)
+        assertTrue(mismatch!!.reason.contains("Science"))
+        assertTrue(mismatch.reason.contains("English"))
+        assertNull(
+            SheetCodeGenerator.detectExamMismatch(
+                expectedExam = scienceExam,
+                qrPayload = SheetCodeGenerator.ParsedQrPayload(examId = 1L, sheetCode = "SCI5_T1ST2_001"),
+                detectedExam = scienceExam
+            )
+        )
+    }
+}

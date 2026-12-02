@@ -109,17 +109,24 @@ fun LearnerManagementScreen(
                     if (c.moveToFirst() && idx >= 0) c.getString(idx) else ""
                 }.orEmpty()
                 val mime = context.contentResolver.getType(uri).orEmpty()
+                val activeGradeCode = selectedGradeFilter?.code ?: settings.defaultGradeLevelCode
+                val activeSection = if (selectedSectionFilter == "All") "" else selectedSectionFilter
                 val parsed = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { stream ->
-                            ExcelWorkbookCodec.parseLearnersFromStream(stream, "$fileName $mime")
+                            ExcelWorkbookCodec.parseLearnersFromStream(
+                                inputStream = stream,
+                                fileNameOrMime = "$fileName $mime",
+                                fallbackGradeCode = activeGradeCode,
+                                fallbackSection = activeSection
+                            )
                         }.orEmpty()
                     }.getOrDefault(emptyList())
                 }
                 if (parsed.isEmpty()) {
                     Toast.makeText(
                         context,
-                        "No valid learner rows found. Columns: Name, Grade, Section, Learner ID.",
+                        "No learner names found. Upload CSV with learner names (no subject column needed).",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
@@ -258,7 +265,7 @@ fun LearnerManagementScreen(
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Import CSV / Excel")
+                        Text("Upload CSV / Names")
                     }
                     OutlinedButton(
                         onClick = { showAddSectionDialog = true },
@@ -299,7 +306,7 @@ fun LearnerManagementScreen(
 
                 SectionHeader(
                     title = "1. Grade Levels & 2. Sections",
-                    subtitle = "Select a Grade Level & Section to view learners with their unique numbers (001, 002...)"
+                    subtitle = "Create classes, then add learners manually or upload CSV (names only, no subject). Unique #001+ auto-assigned."
                 )
 
                 // Grade Filter Chips with learner counts
@@ -442,12 +449,12 @@ fun LearnerManagementScreen(
     if (showAddSectionDialog) {
         AddGradeSectionDialog(
             defaultGrade = selectedGradeFilter ?: GradeLevel.fromCode(settings.defaultGradeLevelCode),
-            onAdd = { grade, secName ->
+            onAdd = { grade, secName, keepOpen ->
                 scope.launch {
                     viewModel.addClassSection(grade.code, secName)
                     selectedGradeFilter = grade
                     selectedSectionFilter = secName.trim()
-                    showAddSectionDialog = false
+                    if (!keepOpen) showAddSectionDialog = false
                     Toast.makeText(
                         context,
                         "Added ${grade.displayName} - ${secName.trim()}",
@@ -514,7 +521,7 @@ fun LearnerManagementScreen(
 @Composable
 private fun AddGradeSectionDialog(
     defaultGrade: GradeLevel,
-    onAdd: (GradeLevel, String) -> Unit,
+    onAdd: (grade: GradeLevel, sectionName: String, keepOpen: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     var grade by remember { mutableStateOf(defaultGrade) }
@@ -522,12 +529,17 @@ private fun AddGradeSectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Grade & Section") },
+        title = { Text("Create Grade & Section") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    "You can create multiple Grade Levels and Sections.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text("Select Grade Level *", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GradeLevel.entries.forEach { g ->
@@ -550,14 +562,26 @@ private fun AddGradeSectionDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = { if (sectionName.isNotBlank()) onAdd(grade, sectionName) },
-                enabled = sectionName.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
-            ) { Text("Save Section") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        if (sectionName.isNotBlank()) {
+                            val sec = sectionName.trim()
+                            sectionName = ""
+                            onAdd(grade, sec, true)
+                        }
+                    },
+                    enabled = sectionName.isNotBlank()
+                ) { Text("Save & Add Another") }
+                Button(
+                    onClick = { if (sectionName.isNotBlank()) onAdd(grade, sectionName, false) },
+                    enabled = sectionName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                ) { Text("Save") }
+            }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+            OutlinedButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }

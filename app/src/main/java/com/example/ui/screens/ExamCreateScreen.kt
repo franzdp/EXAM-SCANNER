@@ -612,7 +612,7 @@ fun ExamCreateScreen(
                     Icon(Icons.Default.Description, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isEditMode) "Save Updated Examination" else "Save Exam & Encode / Upload Learners",
+                        text = if (isEditMode) "Save Updated Examination" else "Create Exam & Request Answer Sheets",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }

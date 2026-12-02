@@ -108,6 +108,7 @@ fun ClassRecordsScreen(
     }
     var selectedSection by remember { mutableStateOf(initialSection.ifBlank { "All" }) }
     var selectedExamFilterId by remember { mutableStateOf(initialExamId.takeIf { it > 0L }) }
+    var subjectViewMode by remember { mutableStateOf("SEPARATE") }
     var initializedFromArgs by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialGradeCode, initialSection, initialExamId, classGroups) {
@@ -160,10 +161,26 @@ fun ClassRecordsScreen(
         }
     }
 
-    val displayedExams = remember(classExams, selectedExamFilterId) {
-        if (selectedExamFilterId != null && classExams.any { it.id == selectedExamFilterId }) {
-            classExams.filter { it.id == selectedExamFilterId }
-        } else classExams
+    val subjectGroups = remember(classExams) {
+        classExams
+            .groupBy { it.subjectName.trim().ifBlank { it.subjectCode } }
+            .entries
+            .sortedBy { it.key.lowercase(Locale.US) }
+            .map { it.key to it.value }
+    }
+
+    val displayedExams = remember(classExams, selectedExamFilterId, subjectViewMode) {
+        when {
+            selectedExamFilterId != null && classExams.any { it.id == selectedExamFilterId } ->
+                classExams.filter { it.id == selectedExamFilterId }
+            subjectViewMode.startsWith("SUBJ:") -> {
+                val targetSubject = subjectViewMode.removePrefix("SUBJ:")
+                classExams.filter {
+                    it.subjectName.trim().ifBlank { it.subjectCode }.equals(targetSubject, ignoreCase = true)
+                }
+            }
+            else -> classExams
+        }
     }
 
     val displayedExamIds = remember(displayedExams) { displayedExams.map { it.id }.toSet() }
@@ -288,6 +305,7 @@ fun ClassRecordsScreen(
                                     selectedGrade = g
                                     selectedSection = "All"
                                     selectedExamFilterId = null
+                                    subjectViewMode = "SEPARATE"
                                 },
                                 label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
                             )
@@ -312,8 +330,54 @@ fun ClassRecordsScreen(
                                     onClick = {
                                         selectedSection = sec
                                         selectedExamFilterId = null
+                                        subjectViewMode = "SEPARATE"
                                     },
                                     label = { Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)") }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Subject Grouping Controls (when 2+ subjects exist in this Grade & Section)
+                if (subjectGroups.size >= 2) {
+                    item {
+                        Text(
+                            text = "Subjects in Section (${subjectGroups.size}) — View Separately or Combined",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = subjectViewMode == "SEPARATE" && selectedExamFilterId == null,
+                                onClick = {
+                                    subjectViewMode = "SEPARATE"
+                                    selectedExamFilterId = null
+                                },
+                                label = { Text("Separate by Subject") },
+                                modifier = Modifier.testTag("class_record_separate_subjects_chip")
+                            )
+                            FilterChip(
+                                selected = subjectViewMode == "COMBINED" && selectedExamFilterId == null,
+                                onClick = {
+                                    subjectViewMode = "COMBINED"
+                                    selectedExamFilterId = null
+                                },
+                                label = { Text("Combined Matrix") },
+                                modifier = Modifier.testTag("class_record_combined_subjects_chip")
+                            )
+                            subjectGroups.forEach { (subjName, subjExams) ->
+                                val tagKey = "SUBJ:$subjName"
+                                FilterChip(
+                                    selected = subjectViewMode == tagKey && selectedExamFilterId == null,
+                                    onClick = {
+                                        subjectViewMode = tagKey
+                                        selectedExamFilterId = null
+                                    },
+                                    label = { Text("$subjName (${subjExams.size})") }
                                 )
                             }
                         }
@@ -485,11 +549,24 @@ fun ClassRecordsScreen(
                     }
                 }
 
+                val showSeparateBySubject = subjectGroups.size >= 2 &&
+                    subjectViewMode == "SEPARATE" &&
+                    selectedExamFilterId == null &&
+                    classLearners.isNotEmpty()
+
                 // Learner Class Record Rows
                 item {
                     SectionHeader(
-                        title = "Learner Class Record (${classLearners.size})",
-                        subtitle = "Tap any scored exam pill to open item-by-item review"
+                        title = if (showSeparateBySubject) {
+                            "Class Records by Subject (${subjectGroups.size} Subjects)"
+                        } else {
+                            "Learner Class Record (${classLearners.size})"
+                        },
+                        subtitle = if (showSeparateBySubject) {
+                            "Displayed separately per subject — tap any scored exam pill to inspect"
+                        } else {
+                            "Tap any scored exam pill to open item-by-item review"
+                        }
                     )
                 }
 
@@ -503,128 +580,77 @@ fun ClassRecordsScreen(
                             onAction = onOpenLearners
                         )
                     }
-                } else {
-                    itemsIndexed(classLearners, key = { _, l -> l.id }) { idx, learner ->
-                        val uniqueNum = String.format(Locale.US, "%03d", idx + 1)
-                        val learnerScores = displayedExams.mapNotNull { ex ->
-                            resultsByExamAndLearner[ex.id to learner.id]?.let { ex to it }
-                        }
-                        val avgPct = if (learnerScores.isNotEmpty()) {
-                            learnerScores.map { it.second.percentage }.average().toFloat()
+                } else if (showSeparateBySubject) {
+                    subjectGroups.forEach { (subjectName, subjExams) ->
+                        val subjExamIds = subjExams.map { it.id }.toSet()
+                        val subjResults = matchingResults.filter { it.examId in subjExamIds }
+                        val subjAvg = if (subjResults.isNotEmpty()) {
+                            subjResults.map { it.percentage }.average().toFloat()
                         } else null
 
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                        item(key = "subject_hdr_$subjectName") {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                border = BorderStroke(1.dp, NavyPrimary.copy(alpha = 0.25f))
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = NavyPrimary.copy(alpha = 0.1f)
-                                        ) {
-                                            Text(
-                                                text = uniqueNum,
-                                                fontFamily = MonoFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                color = NavyPrimary,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                        Column {
-                                            Text(
-                                                text = learner.fullName,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val secInfo = if (learner.section.isNotBlank()) "Sec. ${learner.section}" else "No Section"
-                                            val lrnInfo = if (learner.learnerNumberId.isNotBlank()) " • ID: ${learner.learnerNumberId}" else ""
-                                            Text(
-                                                text = "$secInfo$lrnInfo",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = subjectName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NavyPrimary
+                                        )
+                                        Text(
+                                            text = "${subjExams.size} exam(s) • ${subjResults.size} scanned sheet(s)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
                                     }
-
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            text = if (avgPct != null) ScoringEngine.formatPercent(avgPct) else "Pending",
+                                            text = subjAvg?.let { ScoringEngine.formatPercent(it) } ?: "—",
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = when {
-                                                avgPct == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                avgPct >= settings.passingThresholdPercent -> SchoolGreen
-                                                else -> ErrorCrimson
-                                            }
+                                            color = SchoolGreen
                                         )
                                         Text(
-                                            text = "${learnerScores.size}/${displayedExams.size} exams",
+                                            text = "Subject Avg",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
-                                    }
-                                }
-
-                                if (displayedExams.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        displayedExams.forEach { ex ->
-                                            val res = resultsByExamAndLearner[ex.id to learner.id]
-                                            val bg = when {
-                                                res == null -> MaterialTheme.colorScheme.surfaceVariant
-                                                res.percentage >= settings.passingThresholdPercent -> SchoolGreen.copy(alpha = 0.12f)
-                                                else -> ErrorCrimson.copy(alpha = 0.12f)
-                                            }
-                                            val fg = when {
-                                                res == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                res.percentage >= settings.passingThresholdPercent -> SchoolGreen
-                                                else -> ErrorCrimson
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = bg,
-                                                border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
-                                                modifier = if (res != null) {
-                                                    Modifier.clickable { onOpenResult(res.id) }
-                                                } else Modifier
-                                            ) {
-                                                Text(
-                                                    text = if (res != null) {
-                                                        "${ex.subjectCode} ${ex.examTypeCode}: ${res.correctCount}/${res.totalItems}"
-                                                    } else {
-                                                        "${ex.subjectCode} ${ex.examTypeCode}: —"
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fg,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
                         }
+
+                        itemsIndexed(classLearners, key = { _, l -> "subj_${subjectName}_${l.id}" }) { idx, learner ->
+                            LearnerClassRecordCard(
+                                uniqueNum = String.format(Locale.US, "%03d", idx + 1),
+                                learner = learner,
+                                examsToDisplay = subjExams,
+                                resultsByExamAndLearner = resultsByExamAndLearner,
+                                passingThresholdPercent = settings.passingThresholdPercent,
+                                onOpenResult = onOpenResult
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(classLearners, key = { _, l -> l.id }) { idx, learner ->
+                        LearnerClassRecordCard(
+                            uniqueNum = String.format(Locale.US, "%03d", idx + 1),
+                            learner = learner,
+                            examsToDisplay = displayedExams,
+                            resultsByExamAndLearner = resultsByExamAndLearner,
+                            passingThresholdPercent = settings.passingThresholdPercent,
+                            onOpenResult = onOpenResult
+                        )
                     }
                 }
 
@@ -677,6 +703,137 @@ fun ClassRecordsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Create or Assign an Examination for ${selectedGrade.displayName}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LearnerClassRecordCard(
+    uniqueNum: String,
+    learner: LearnerEntity,
+    examsToDisplay: List<ExamEntity>,
+    resultsByExamAndLearner: Map<Pair<Long, Long>, ScanResultEntity>,
+    passingThresholdPercent: Float,
+    onOpenResult: (Long) -> Unit
+) {
+    val learnerScores = examsToDisplay.mapNotNull { ex ->
+        resultsByExamAndLearner[ex.id to learner.id]?.let { ex to it }
+    }
+    val avgPct = if (learnerScores.isNotEmpty()) {
+        learnerScores.map { it.second.percentage }.average().toFloat()
+    } else null
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = NavyPrimary.copy(alpha = 0.1f)
+                    ) {
+                        Text(
+                            text = uniqueNum,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = NavyPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = learner.fullName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val secInfo = if (learner.section.isNotBlank()) "Sec. ${learner.section}" else "No Section"
+                        val lrnInfo = if (learner.learnerNumberId.isNotBlank()) " • ID: ${learner.learnerNumberId}" else ""
+                        Text(
+                            text = "$secInfo$lrnInfo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (avgPct != null) ScoringEngine.formatPercent(avgPct) else "Pending",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            avgPct == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            avgPct >= passingThresholdPercent -> SchoolGreen
+                            else -> ErrorCrimson
+                        }
+                    )
+                    Text(
+                        text = "${learnerScores.size}/${examsToDisplay.size} exams",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (examsToDisplay.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    examsToDisplay.forEach { ex ->
+                        val res = resultsByExamAndLearner[ex.id to learner.id]
+                        val bg = when {
+                            res == null -> MaterialTheme.colorScheme.surfaceVariant
+                            res.percentage >= passingThresholdPercent -> SchoolGreen.copy(alpha = 0.12f)
+                            else -> ErrorCrimson.copy(alpha = 0.12f)
+                        }
+                        val fg = when {
+                            res == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            res.percentage >= passingThresholdPercent -> SchoolGreen
+                            else -> ErrorCrimson
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = bg,
+                            border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
+                            modifier = if (res != null) {
+                                Modifier.clickable { onOpenResult(res.id) }
+                            } else Modifier
+                        ) {
+                            Text(
+                                text = if (res != null) {
+                                    "${ex.subjectCode} ${ex.examTypeCode}: ${res.correctCount}/${res.totalItems}"
+                                } else {
+                                    "${ex.subjectCode} ${ex.examTypeCode}: —"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }
