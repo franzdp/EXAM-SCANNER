@@ -5,25 +5,34 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.util.Size as AndroidSize
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -35,6 +44,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,8 +52,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.HelpOutline
@@ -56,16 +69,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -86,11 +95,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -118,9 +130,11 @@ import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 private data class PendingVerificationSession(
     val exam: ExamEntity,
@@ -162,7 +176,7 @@ fun OmrScannerScreen(
         )
     }
     var selectedExam by remember { mutableStateOf<ExamEntity?>(null) }
-    var examMenuExpanded by remember { mutableStateOf(false) }
+    var showModeExamDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(exams, initialExamId) {
         if (selectedExam == null && exams.isNotEmpty()) {
@@ -187,10 +201,19 @@ fun OmrScannerScreen(
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var focusIndicatorOffset by remember { mutableStateOf<Offset?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
         onDispose { analysisExecutor.shutdown() }
+    }
+
+    LaunchedEffect(focusIndicatorOffset) {
+        if (focusIndicatorOffset != null) {
+            delay(900L)
+            focusIndicatorOffset = null
+        }
     }
 
     var liveStatus by remember {
@@ -199,7 +222,7 @@ fun OmrScannerScreen(
                 qrPayload = null,
                 cornersFoundCount = 0,
                 alignmentStatus = AlignmentStatus.NOT_FOUND,
-                guidanceMessage = "Place printed sheet flat under bright even lighting"
+                guidanceMessage = "Fit all 4 corner squares inside the A4 frame"
             )
         )
     }
@@ -215,6 +238,11 @@ fun OmrScannerScreen(
     var anyManualCorrectionMade by remember { mutableStateOf(false) }
 
     val batchHistory = remember { mutableStateListOf<BatchScannedItem>() }
+
+    BackHandler(enabled = pendingSession != null) {
+        pendingSession = null
+        showMismatchDialog = false
+    }
 
     suspend fun handleScannedBitmap(bitmap: Bitmap) {
         isProcessingCapture = true
@@ -258,8 +286,6 @@ fun OmrScannerScreen(
         } else null
         val hasAnswerKey = isKeySheet || keyForResolvedExam != null
 
-        // Only block immediately when the right paper is scanned without a key;
-        // if a WRONG test paper was scanned, always show the wrong-paper warning first!
         if (!isKeySheet && !hasAnswerKey && mismatchWarning == null) {
             scanError = "Answer key for ${resolvedExam.subjectName} is not set yet. Complete the answer key before scanning learner sheets."
             isProcessingCapture = false
@@ -310,184 +336,495 @@ fun OmrScannerScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            SchoolTopBar(
-                title = "OMR Answer Sheet Scanner",
-                subtitle = scanMode.displayName,
-                onBack = {
-                    if (pendingSession != null) pendingSession = null else onBack()
-                },
-                actions = {
-                    IconButton(onClick = { showInstructionsDialog = true }) {
-                        Icon(Icons.Default.HelpOutline, contentDescription = "Scanning Instructions")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            if (exams.isEmpty()) {
-                Box(modifier = Modifier.padding(16.dp)) {
-                    EmptyStateCard(
-                        icon = Icons.Default.CameraAlt,
-                        title = "No Examination Found",
-                        message = "Create an examination and set up its answer key before scanning printed answer sheets."
-                    )
-                }
-            } else if (pendingSession != null) {
-                val session = pendingSession!!
-                VerificationReviewPanel(
-                    session = session,
-                    editableItems = editableItems,
-                    duplicateConfirmed = duplicateRescanConfirmed,
-                    mismatchProceedConfirmed = mismatchProceedConfirmed,
-                    onConfirmDuplicateOverwrite = { duplicateRescanConfirmed = true },
-                    onConfirmMismatchProceed = {
-                        mismatchProceedConfirmed = true
-                        showMismatchDialog = false
-                        session.mismatchWarning?.detectedExam?.let { detected ->
-                            selectedExam = detected
+    if (exams.isEmpty() || pendingSession != null) {
+        Scaffold(
+            topBar = {
+                SchoolTopBar(
+                    title = "OMR Answer Sheet Scanner",
+                    subtitle = scanMode.displayName,
+                    onBack = {
+                        if (pendingSession != null) {
+                            pendingSession = null
+                            showMismatchDialog = false
+                        } else {
+                            onBack()
                         }
                     },
-                    onGoAnswerKey = { examId ->
-                        pendingSession = null
-                        showMismatchDialog = false
-                        onGoAnswerKey(examId)
-                    },
-                    onUpdateItemAnswer = { idx, newChoice ->
-                        val cur = editableItems[idx]
-                        editableItems[idx] = cur.copy(
-                            selectedAnswer = newChoice,
-                            manuallyVerified = true
-                        )
-                        anyManualCorrectionMade = true
-                    },
-                    onRetake = {
-                        pendingSession = null
-                        showMismatchDialog = false
-                    },
-                    onConfirmAndSave = {
-                        scope.launch {
-                            val listCopy = editableItems.toList()
-                            if (session.isAnswerKeySheet) {
-                                val keyMap = listCopy.mapNotNull { item ->
-                                    item.selectedAnswer?.let { item.itemNumber to it }
-                                }.toMap()
-                                val ver = viewModel.saveAnswerKey(
-                                    exam = session.exam,
-                                    answers = keyMap,
-                                    source = "Scanned AS_KEY",
-                                    revisionNote = "Extracted via OMR camera scan"
-                                )
-                                Toast.makeText(context, "Saved Answer Key v$ver!", Toast.LENGTH_LONG).show()
-                                pendingSession = null
-                                onGoAnswerKey(session.exam.id)
-                            } else {
-                                val savedId = viewModel.saveScanResult(
-                                    exam = session.exam,
-                                    sheet = session.matchedSheet,
-                                    sheetCode = session.sheetCode,
-                                    detectedAnswers = listCopy,
-                                    wasManuallyCorrected = anyManualCorrectionMade,
-                                    isRescanOverwrite = session.existingDuplicate != null
-                                )
-                                if (scanMode == ScanMode.BATCH) {
-                                    val savedRec = viewModel.repository.getExistingScanResult(session.exam.id, session.sheetCode)
-                                    val scoreTxt = if (savedRec != null) {
-                                        "${savedRec.correctCount}/${savedRec.totalItems} (${ScoringEngine.formatPercent(savedRec.percentage)})"
-                                    } else "Saved"
-                                    batchHistory.add(
-                                        0,
-                                        BatchScannedItem(
-                                            sheetCode = session.sheetCode,
-                                            learnerName = session.matchedSheet?.learnerNameSnapshot ?: session.sheetCode,
-                                            scoreText = scoreTxt
-                                        )
-                                    )
-                                    Toast.makeText(context, "Saved ${session.sheetCode}: $scoreTxt", Toast.LENGTH_SHORT).show()
-                                    pendingSession = null
-                                } else {
-                                    pendingSession = null
-                                    onIndividualResultSaved(savedId)
-                                }
-                            }
+                    actions = {
+                        IconButton(onClick = { showInstructionsDialog = true }) {
+                            Icon(Icons.Default.HelpOutline, contentDescription = "Scanning Instructions")
                         }
                     }
                 )
-            } else {
-                // Live CameraX + Controls
-                Column(
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                if (exams.isEmpty()) {
+                    Box(modifier = Modifier.padding(16.dp)) {
+                        EmptyStateCard(
+                            icon = Icons.Default.CameraAlt,
+                            title = "No Examination Found",
+                            message = "Create an examination and set up its answer key before scanning printed answer sheets."
+                        )
+                    }
+                } else {
+                    val session = pendingSession!!
+                    VerificationReviewPanel(
+                        session = session,
+                        editableItems = editableItems,
+                        duplicateConfirmed = duplicateRescanConfirmed,
+                        mismatchProceedConfirmed = mismatchProceedConfirmed,
+                        onConfirmDuplicateOverwrite = { duplicateRescanConfirmed = true },
+                        onConfirmMismatchProceed = {
+                            mismatchProceedConfirmed = true
+                            showMismatchDialog = false
+                            session.mismatchWarning?.detectedExam?.let { detected ->
+                                selectedExam = detected
+                            }
+                        },
+                        onGoAnswerKey = { examId ->
+                            pendingSession = null
+                            showMismatchDialog = false
+                            onGoAnswerKey(examId)
+                        },
+                        onUpdateItemAnswer = { idx, newChoice ->
+                            val cur = editableItems[idx]
+                            editableItems[idx] = cur.copy(
+                                selectedAnswer = newChoice,
+                                manuallyVerified = true
+                            )
+                            anyManualCorrectionMade = true
+                        },
+                        onRetake = {
+                            pendingSession = null
+                            showMismatchDialog = false
+                        },
+                        onConfirmAndSave = {
+                            scope.launch {
+                                val listCopy = editableItems.toList()
+                                if (session.isAnswerKeySheet) {
+                                    val keyMap = listCopy.mapNotNull { item ->
+                                        item.selectedAnswer?.let { item.itemNumber to it }
+                                    }.toMap()
+                                    val ver = viewModel.saveAnswerKey(
+                                        exam = session.exam,
+                                        answers = keyMap,
+                                        source = "Scanned AS_KEY",
+                                        revisionNote = "Extracted via OMR camera scan"
+                                    )
+                                    Toast.makeText(context, "Saved Answer Key v$ver!", Toast.LENGTH_LONG).show()
+                                    pendingSession = null
+                                    onGoAnswerKey(session.exam.id)
+                                } else {
+                                    val savedId = viewModel.saveScanResult(
+                                        exam = session.exam,
+                                        sheet = session.matchedSheet,
+                                        sheetCode = session.sheetCode,
+                                        detectedAnswers = listCopy,
+                                        wasManuallyCorrected = anyManualCorrectionMade,
+                                        isRescanOverwrite = session.existingDuplicate != null
+                                    )
+                                    if (scanMode == ScanMode.BATCH) {
+                                        val savedRec = viewModel.repository.getExistingScanResult(session.exam.id, session.sheetCode)
+                                        val scoreTxt = if (savedRec != null) {
+                                            "${savedRec.correctCount}/${savedRec.totalItems} (${ScoringEngine.formatPercent(savedRec.percentage)})"
+                                        } else "Saved"
+                                        batchHistory.add(
+                                            0,
+                                            BatchScannedItem(
+                                                sheetCode = session.sheetCode,
+                                                learnerName = session.matchedSheet?.learnerNameSnapshot ?: session.sheetCode,
+                                                scoreText = scoreTxt
+                                            )
+                                        )
+                                        Toast.makeText(context, "Saved ${session.sheetCode}: $scoreTxt", Toast.LENGTH_SHORT).show()
+                                        pendingSession = null
+                                    } else {
+                                        pendingSession = null
+                                        onIndividualResultSaved(savedId)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    } else {
+        // FULL-SCREEN LIVE CAMERA SCANNER WITH PORTRAIT A4 SCANNING AREA
+        val density = LocalDensity.current
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            if (hasCameraPermission) {
+                val lastAnalyzedMs = remember { mutableLongStateOf(0L) }
+                AndroidView(
+                    factory = { ctx ->
+                        val previewView = PreviewView(ctx).apply {
+                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        }
+                        previewViewRef = previewView
+                        val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                        cameraProviderFuture.addListener({
+                            val cameraProvider = cameraProviderFuture.get()
+                            val res4x3Selector = ResolutionSelector.Builder()
+                                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                                .build()
+                            val analysisResSelector = ResolutionSelector.Builder()
+                                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(
+                                        AndroidSize(1280, 960),
+                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                    )
+                                )
+                                .build()
+
+                            val preview = Preview.Builder()
+                                .setResolutionSelector(res4x3Selector)
+                                .build().also {
+                                    it.surfaceProvider = previewView.surfaceProvider
+                                }
+                            val capture = ImageCapture.Builder()
+                                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                                .setResolutionSelector(res4x3Selector)
+                                .build()
+                            val analysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .setResolutionSelector(analysisResSelector)
+                                .build()
+
+                            analysis.setAnalyzer(analysisExecutor) { proxy ->
+                                try {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastAnalyzedMs.longValue >= 350L) {
+                                        lastAnalyzedMs.longValue = now
+                                        val bmp = proxy.toBitmap()
+                                        val rotated = rotateBitmapIfNeeded(bmp, proxy.imageInfo.rotationDegrees)
+                                        val status = OmrScannerEngine.inspectLiveFrame(rotated)
+                                        if (rotated !== bmp) {
+                                            bmp.recycle()
+                                            rotated.recycle()
+                                        } else {
+                                            bmp.recycle()
+                                        }
+                                        liveStatus = status
+                                    }
+                                } finally {
+                                    proxy.close()
+                                }
+                            }
+
+                            runCatching {
+                                cameraProvider.unbindAll()
+                                val cam = cameraProvider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    capture,
+                                    analysis
+                                )
+                                boundCamera = cam
+                                imageCapture = capture
+
+                                // Trigger initial center autofocus for crisp paper detail
+                                previewView.post {
+                                    if (previewView.width > 0 && previewView.height > 0) {
+                                        val pt = previewView.meteringPointFactory.createPoint(
+                                            previewView.width * 0.5f,
+                                            previewView.height * 0.5f
+                                        )
+                                        val action = FocusMeteringAction.Builder(
+                                            pt,
+                                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                        )
+                                            .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                                            .build()
+                                        cam.cameraControl.startFocusAndMetering(action)
+                                    }
+                                }
+                            }
+                        }, ContextCompat.getMainExecutor(ctx))
+                        previewView
+                    },
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 820.dp)
+                        .pointerInput(boundCamera, previewViewRef) {
+                            detectTapGestures { offset ->
+                                focusIndicatorOffset = offset
+                                val cam = boundCamera
+                                val pv = previewViewRef
+                                if (cam != null && pv != null) {
+                                    val pt = pv.meteringPointFactory.createPoint(offset.x, offset.y)
+                                    val action = FocusMeteringAction.Builder(
+                                        pt,
+                                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                    )
+                                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                        .build()
+                                    cam.cameraControl.startFocusAndMetering(action)
+                                }
+                            }
+                        }
+                )
+
+                // Portrait A4 Aspect Ratio (595 : 842) Scanning Area Overlay
+                val guideColor = when (liveStatus.alignmentStatus) {
+                    AlignmentStatus.ALIGNED_4_CORNERS -> Color(0xFF22C55E)
+                    AlignmentStatus.ESTIMATED_3_CORNERS -> Color(0xFFF59E0B)
+                    AlignmentStatus.NOT_FOUND -> Color.White.copy(alpha = 0.92f)
+                }
+                val topReservePx = with(density) { 120.dp.toPx() }
+                val bottomReservePx = with(density) { 100.dp.toPx() }
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val a4Aspect = OmrSheetLayout.PAGE_WIDTH / OmrSheetLayout.PAGE_HEIGHT // 595 / 842 ≈ 0.70665
+                    val availW = size.width * 0.92f
+                    val availH = (size.height - topReservePx - bottomReservePx).coerceAtLeast(size.height * 0.54f)
+
+                    var rectW = availW
+                    var rectH = rectW / a4Aspect
+                    if (rectH > availH) {
+                        rectH = availH
+                        rectW = rectH * a4Aspect
+                    }
+                    val left = (size.width - rectW) / 2f
+                    val top = topReservePx + (availH - rectH) / 2f
+                    val right = left + rectW
+                    val bottom = top + rectH
+
+                    // Dim outside the portrait A4 scanning area
+                    val scrimColor = Color.Black.copy(alpha = 0.44f)
+                    if (top > 0f) {
+                        drawRect(scrimColor, topLeft = Offset.Zero, size = Size(size.width, top))
+                    }
+                    if (bottom < size.height) {
+                        drawRect(scrimColor, topLeft = Offset(0f, bottom), size = Size(size.width, size.height - bottom))
+                    }
+                    if (left > 0f) {
+                        drawRect(scrimColor, topLeft = Offset(0f, top), size = Size(left, rectH))
+                    }
+                    if (right < size.width) {
+                        drawRect(scrimColor, topLeft = Offset(right, top), size = Size(size.width - right, rectH))
+                    }
+
+                    // A4 outer perimeter frame
+                    drawRect(
+                        color = guideColor.copy(alpha = 0.55f),
+                        topLeft = Offset(left, top),
+                        size = Size(rectW, rectH),
+                        style = Stroke(width = 2.5f)
+                    )
+
+                    // Bold corner brackets
+                    val bracketLen = rectW * 0.085f
+                    val bracketWidth = 7f
+                    // TL
+                    drawLine(guideColor, Offset(left, top), Offset(left + bracketLen, top), strokeWidth = bracketWidth)
+                    drawLine(guideColor, Offset(left, top), Offset(left, top + bracketLen), strokeWidth = bracketWidth)
+                    // TR
+                    drawLine(guideColor, Offset(right, top), Offset(right - bracketLen, top), strokeWidth = bracketWidth)
+                    drawLine(guideColor, Offset(right, top), Offset(right, top + bracketLen), strokeWidth = bracketWidth)
+                    // BL
+                    drawLine(guideColor, Offset(left, bottom), Offset(left + bracketLen, bottom), strokeWidth = bracketWidth)
+                    drawLine(guideColor, Offset(left, bottom), Offset(left, bottom - bracketLen), strokeWidth = bracketWidth)
+                    // BR
+                    drawLine(guideColor, Offset(right, bottom), Offset(right - bracketLen, bottom), strokeWidth = bracketWidth)
+                    drawLine(guideColor, Offset(right, bottom), Offset(right, bottom - bracketLen), strokeWidth = bracketWidth)
+
+                    // Exact printed fiducial target markers inside A4 guide (40/595, 40/842, etc.)
+                    val fidSizeW = (OmrSheetLayout.FIDUCIAL_HALF_SIZE * 2f / OmrSheetLayout.PAGE_WIDTH) * rectW
+                    val fidSizeH = (OmrSheetLayout.FIDUCIAL_HALF_SIZE * 2f / OmrSheetLayout.PAGE_HEIGHT) * rectH
+                    val fiducials = listOf(
+                        OmrSheetLayout.TOP_LEFT_FIDUCIAL,
+                        OmrSheetLayout.TOP_RIGHT_FIDUCIAL,
+                        OmrSheetLayout.BOTTOM_LEFT_FIDUCIAL,
+                        OmrSheetLayout.BOTTOM_RIGHT_FIDUCIAL
+                    )
+                    fiducials.forEach { fp ->
+                        val fx = left + (fp.x / OmrSheetLayout.PAGE_WIDTH) * rectW
+                        val fy = top + (fp.y / OmrSheetLayout.PAGE_HEIGHT) * rectH
+                        drawRect(
+                            color = guideColor.copy(alpha = 0.65f),
+                            topLeft = Offset(fx - fidSizeW * 0.6f, fy - fidSizeH * 0.6f),
+                            size = Size(fidSizeW * 1.2f, fidSizeH * 1.2f),
+                            style = Stroke(width = 2.2f)
+                        )
+                    }
+
+                    // Subtle Top-Right QR guide outline
+                    val qrL = left + (OmrSheetLayout.QR_LEFT / OmrSheetLayout.PAGE_WIDTH) * rectW
+                    val qrT = top + (OmrSheetLayout.QR_TOP / OmrSheetLayout.PAGE_HEIGHT) * rectH
+                    val qrW = (OmrSheetLayout.QR_SIZE / OmrSheetLayout.PAGE_WIDTH) * rectW
+                    val qrH = (OmrSheetLayout.QR_SIZE / OmrSheetLayout.PAGE_HEIGHT) * rectH
+                    drawRect(
+                        color = guideColor.copy(alpha = 0.45f),
+                        topLeft = Offset(qrL, qrT),
+                        size = Size(qrW, qrH),
+                        style = Stroke(width = 2.0f)
+                    )
+
+                    // Tap-to-focus ring
+                    focusIndicatorOffset?.let { pt ->
+                        drawCircle(
+                            color = Color(0xFFFACC15),
+                            radius = 42f,
+                            center = pt,
+                            style = Stroke(width = 3.5f)
+                        )
+                    }
+                }
+
+                // Live wrong-paper check in preview HUD
+                val liveExamLookup = remember(exams) { exams.associateBy { it.id } }
+                val liveMismatch = remember(liveStatus.qrPayload, selectedExam, liveExamLookup) {
+                    SheetCodeGenerator.detectExamMismatch(
+                        expectedExam = selectedExam,
+                        qrPayload = liveStatus.qrPayload,
+                        detectedExam = liveStatus.qrPayload?.let { liveExamLookup[it.examId] }
+                    )
+                }
+
+                // Floating Top HUD Bar + Live Status
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Mode & Exam selector strip
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ScanMode.entries.forEach { m ->
-                                FilterChip(
-                                    selected = scanMode == m,
-                                    onClick = { scanMode = m; scanError = null },
-                                    label = { Text(m.displayName) }
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White
+                            )
+                        }
+
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.62f),
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                                .clickable { showModeExamDialog = true }
+                                .testTag("scanner_exam_mode_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = selectedExam?.let {
+                                            "${it.subjectName} • ${GradeLevel.fromCode(it.gradeLevelCode).displayName}"
+                                        } ?: "Select Examination",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${scanMode.displayName} • Tap to change",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = "Change exam or scan mode",
+                                    tint = Color.White
                                 )
                             }
                         }
-                        ExposedDropdownMenuBox(
-                            expanded = examMenuExpanded,
-                            onExpandedChange = { examMenuExpanded = !examMenuExpanded }
-                        ) {
-                            val label = selectedExam?.let {
-                                "${it.subjectName} • ${GradeLevel.fromCode(it.gradeLevelCode).displayName} • ${it.termLabel} ${it.examTypeCode}"
-                            } ?: "Select Examination"
-                            OutlinedTextField(
-                                value = label,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Active Examination (auto-detected if QR matches)") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = examMenuExpanded) },
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            IconButton(
+                                onClick = {
+                                    torchEnabled = !torchEnabled
+                                    boundCamera?.cameraControl?.enableTorch(torchEnabled)
+                                },
                                 modifier = Modifier
-                                    .menuAnchor()
-                                    .fillMaxWidth()
-                            )
-                            ExposedDropdownMenu(
-                                expanded = examMenuExpanded,
-                                onDismissRequest = { examMenuExpanded = false }
+                                    .size(48.dp)
+                                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
                             ) {
-                                exams.forEach { ex ->
-                                    DropdownMenuItem(
-                                        text = { Text("${ex.subjectName} • ${GradeLevel.fromCode(ex.gradeLevelCode).displayName} • ${ex.termLabel} ${ex.examTypeCode}") },
-                                        onClick = {
-                                            selectedExam = ex
-                                            examMenuExpanded = false
-                                        }
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (torchEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                    contentDescription = "Toggle flash",
+                                    tint = if (torchEnabled) Color(0xFFFACC15) else Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = { showInstructionsDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.HelpOutline,
+                                    contentDescription = "Scanning Instructions",
+                                    tint = Color.White
+                                )
                             }
                         }
                     }
 
+                    // Live alignment & QR status pill
+                    Surface(
+                        color = when {
+                            liveMismatch != null -> Color(0xFFB91C1C).copy(alpha = 0.92f)
+                            liveStatus.alignmentStatus == AlignmentStatus.ALIGNED_4_CORNERS && liveStatus.qrPayload != null ->
+                                Color(0xFF15803D).copy(alpha = 0.88f)
+                            else -> Color.Black.copy(alpha = 0.72f)
+                        },
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(
+                            text = if (liveMismatch != null) {
+                                "WRONG PAPER: ${liveMismatch.detectedExam?.subjectName ?: liveMismatch.scannedSheetCode} detected!"
+                            } else {
+                                "A4 Portrait • ${liveStatus.cornersFoundCount}/4 Corners • ${liveStatus.guidanceMessage}"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+
                     if (scanError != null) {
                         Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            shape = MaterialTheme.shapes.small
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.95f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -502,199 +839,62 @@ fun OmrScannerScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f)
                                 )
+                                IconButton(
+                                    onClick = { scanError = null },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Dismiss error",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
                             }
                         }
                     }
+                }
 
-                    // Camera Viewport
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .background(Color.Black, RoundedCornerShape(16.dp))
-                    ) {
-                        if (hasCameraPermission) {
-                            val lastAnalyzedMs = remember { mutableLongStateOf(0L) }
-                            AndroidView(
-                                factory = { ctx ->
-                                    val previewView = PreviewView(ctx).apply {
-                                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                                    }
-                                    val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                                    cameraProviderFuture.addListener({
-                                        val cameraProvider = cameraProviderFuture.get()
-                                        val preview = Preview.Builder().build().also {
-                                            it.surfaceProvider = previewView.surfaceProvider
-                                        }
-                                        val capture = ImageCapture.Builder()
-                                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                                            .build()
-                                        val analysis = ImageAnalysis.Builder()
-                                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                            .build()
-                                        analysis.setAnalyzer(analysisExecutor) { proxy ->
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastAnalyzedMs.longValue >= 450L) {
-                                                lastAnalyzedMs.longValue = now
-                                                val bmp = proxy.toBitmap()
-                                                val rotated = rotateBitmapIfNeeded(bmp, proxy.imageInfo.rotationDegrees)
-                                                val status = OmrScannerEngine.inspectLiveFrame(rotated)
-                                                if (rotated !== bmp) bmp.recycle()
-                                                liveStatus = status
-                                            }
-                                            proxy.close()
-                                        }
-
-                                        runCatching {
-                                            cameraProvider.unbindAll()
-                                            val cam = cameraProvider.bindToLifecycle(
-                                                lifecycleOwner,
-                                                CameraSelector.DEFAULT_BACK_CAMERA,
-                                                preview,
-                                                capture,
-                                                analysis
-                                            )
-                                            boundCamera = cam
-                                            imageCapture = capture
-                                        }
-                                    }, ContextCompat.getMainExecutor(ctx))
-                                    previewView
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            // A4 Alignment Reticle Overlay
-                            val guideColor = when (liveStatus.alignmentStatus) {
-                                AlignmentStatus.ALIGNED_4_CORNERS -> Color(0xFF22C55E)
-                                AlignmentStatus.ESTIMATED_3_CORNERS -> Color(0xFFF59E0B)
-                                AlignmentStatus.NOT_FOUND -> Color.White.copy(alpha = 0.85f)
-                            }
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val padW = size.width * 0.08f
-                                val padH = size.height * 0.06f
-                                val rectW = size.width - padW * 2f
-                                val rectH = size.height - padH * 2f
-                                drawRect(
-                                    color = guideColor.copy(alpha = 0.45f),
-                                    topLeft = Offset(padW, padH),
-                                    size = Size(rectW, rectH),
-                                    style = Stroke(width = 3f)
-                                )
-                                val cornerLen = 36f
-                                val stroke = Stroke(width = 7f)
-                                // TL
-                                drawLine(guideColor, Offset(padW, padH), Offset(padW + cornerLen, padH), strokeWidth = 7f)
-                                drawLine(guideColor, Offset(padW, padH), Offset(padW, padH + cornerLen), strokeWidth = 7f)
-                                // TR
-                                drawLine(guideColor, Offset(padW + rectW, padH), Offset(padW + rectW - cornerLen, padH), strokeWidth = 7f)
-                                drawLine(guideColor, Offset(padW + rectW, padH), Offset(padW + rectW, padH + cornerLen), strokeWidth = 7f)
-                                // BL
-                                drawLine(guideColor, Offset(padW, padH + rectH), Offset(padW + cornerLen, padH + rectH), strokeWidth = 7f)
-                                drawLine(guideColor, Offset(padW, padH + rectH), Offset(padW, padH + rectH - cornerLen), strokeWidth = 7f)
-                                // BR
-                                drawLine(guideColor, Offset(padW + rectW, padH + rectH), Offset(padW + rectW - cornerLen, padH + rectH), strokeWidth = 7f)
-                                drawLine(guideColor, Offset(padW + rectW, padH + rectH), Offset(padW + rectW, padH + rectH - cornerLen), strokeWidth = 7f)
-                            }
-
-                            // Live wrong-paper check in preview HUD
-                            val liveExamLookup = remember(exams) { exams.associateBy { it.id } }
-                            val liveMismatch = remember(liveStatus.qrPayload, selectedExam, liveExamLookup) {
-                                SheetCodeGenerator.detectExamMismatch(
-                                    expectedExam = selectedExam,
-                                    qrPayload = liveStatus.qrPayload,
-                                    detectedExam = liveStatus.qrPayload?.let { liveExamLookup[it.examId] }
-                                )
-                            }
-
-                            // Top live HUD status pill
-                            Surface(
-                                color = if (liveMismatch != null) Color(0xFFB91C1C).copy(alpha = 0.92f)
-                                else Color.Black.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(12.dp)
+                // Floating Bottom Capture & Photo Import Dock
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (scanMode == ScanMode.BATCH && batchHistory.isNotEmpty()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (liveMismatch != null) {
-                                        "WRONG PAPER: ${liveMismatch.detectedExam?.subjectName ?: liveMismatch.scannedSheetCode} detected!"
-                                    } else {
-                                        "${liveStatus.cornersFoundCount}/4 Corners • ${liveStatus.guidanceMessage}"
-                                    },
+                                    text = "Batch (${batchHistory.size}): ${batchHistory.first().learnerName}",
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (liveMismatch != null) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                            }
-
-                            // Torch toggle
-                            IconButton(
-                                onClick = {
-                                    torchEnabled = !torchEnabled
-                                    boundCamera?.cameraControl?.enableTorch(torchEnabled)
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(10.dp)
-                                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = if (torchEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                                    contentDescription = "Toggle flash",
-                                    tint = Color.White
-                                )
-                            }
-                        } else {
-                            // Camera permission rationale
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.CameraAlt,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                Spacer(Modifier.height(12.dp))
                                 Text(
-                                    text = "Camera permission is required to scan printed answer sheets.",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = batchHistory.first().scoreText,
+                                    color = Color(0xFF4ADE80),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                Spacer(Modifier.height(14.dp))
-                                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                                    Text("Allow Camera Access")
-                                }
-                            }
-                        }
-
-                        if (isProcessingCapture) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.6f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    CircularProgressIndicator(color = Color.White)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text("Detecting corners & bubbles...", color = Color.White)
-                                }
                             }
                         }
                     }
 
-                    // Bottom Capture & Photo Import Bar
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -704,13 +904,18 @@ fun OmrScannerScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.60f),
+                                contentColor = Color.White
+                            ),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
                             modifier = Modifier
-                                .height(52.dp)
+                                .height(54.dp)
                                 .testTag("import_sheet_photo_button")
                         ) {
                             Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Import Photo")
+                            Text("Photo")
                         }
 
                         Button(
@@ -722,10 +927,16 @@ fun OmrScannerScreen(
                                     ContextCompat.getMainExecutor(context),
                                     object : ImageCapture.OnImageCapturedCallback() {
                                         override fun onCaptureSuccess(image: ImageProxy) {
+                                            val rotDeg = image.imageInfo.rotationDegrees
                                             val rawBmp = image.toBitmap()
-                                            val rotBmp = rotateBitmapIfNeeded(rawBmp, image.imageInfo.rotationDegrees)
                                             image.close()
-                                            scope.launch { handleScannedBitmap(rotBmp) }
+                                            scope.launch {
+                                                val rotBmp = withContext(Dispatchers.Default) {
+                                                    rotateBitmapIfNeeded(rawBmp, rotDeg)
+                                                }
+                                                if (rotBmp !== rawBmp) rawBmp.recycle()
+                                                handleScannedBitmap(rotBmp)
+                                            }
                                         }
 
                                         override fun onError(exception: ImageCaptureException) {
@@ -738,7 +949,7 @@ fun OmrScannerScreen(
                             enabled = hasCameraPermission && !isProcessingCapture,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp)
+                                .height(54.dp)
                                 .testTag("capture_sheet_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen)
                         ) {
@@ -747,39 +958,152 @@ fun OmrScannerScreen(
                             Text(
                                 if (scanMode == ScanMode.ANSWER_KEY) "Scan AS_KEY Sheet"
                                 else "Scan Answer Sheet",
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
+                }
+            } else {
+                // Full-screen permission rationale with Back button
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                        .size(48.dp)
+                        .background(Color.White.copy(alpha = 0.12f), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White
+                    )
+                }
 
-                    // Batch queue summary strip
-                    if (scanMode == ScanMode.BATCH && batchHistory.isNotEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            shape = MaterialTheme.shapes.small
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = "Batch Scanned This Session (${batchHistory.size}):",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                batchHistory.take(3).forEach { b ->
-                                    Text(
-                                        text = "${b.sheetCode} • ${b.learnerName} → ${b.scoreText}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = MonoFontFamily
-                                    )
-                                }
-                            }
-                        }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Default.CameraAlt,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(56.dp)
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Camera permission is required to scan printed answer sheets.",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Allow Camera Access")
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Or Import Sheet Photo")
+                    }
+                }
+            }
+
+            if (isProcessingCapture) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color.White)
+                        Spacer(Modifier.height(10.dp))
+                        Text("Detecting corners, QR & bubbles...", color = Color.White)
                     }
                 }
             }
         }
+    }
+
+    // Mode & Exam selector dialog (keeps full-screen camera uncluttered)
+    if (showModeExamDialog) {
+        AlertDialog(
+            onDismissRequest = { showModeExamDialog = false },
+            title = { Text("Scanner Mode & Examination") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Scan Mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ScanMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = scanMode == m,
+                                onClick = { scanMode = m; scanError = null },
+                                label = { Text(m.displayName) }
+                            )
+                        }
+                    }
+                    Text(
+                        "Active Examination (auto-detected if QR matches)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyColumn(
+                        modifier = Modifier.height(220.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(exams, key = { _, ex -> ex.id }) { _, ex ->
+                            val isSelected = selectedExam?.id == ex.id
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedExam = ex
+                                        showModeExamDialog = false
+                                    },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) NavyPrimary else MaterialTheme.colorScheme.outline
+                                )
+                            ) {
+                                val sec = if (ex.section.isNotBlank()) " • Sec. ${ex.section}" else ""
+                                Text(
+                                    text = "${ex.subjectName} • ${GradeLevel.fromCode(ex.gradeLevelCode).displayName}$sec • ${ex.termLabel} ${ex.examTypeCode}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showModeExamDialog = false }) { Text("Done") }
+            }
+        )
     }
 
     val activeMismatch = pendingSession?.mismatchWarning
@@ -845,11 +1169,11 @@ fun OmrScannerScreen(
             title = { Text("OMR Scanning Tips for Best Accuracy") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("1. Place the A4 printed sheet on a flat, contrasting dark desk or table.")
-                    Text("2. Ensure bright, even lighting without harsh shadows across the bubbles.")
-                    Text("3. Hold the phone parallel ~30–40 cm above the sheet so all 4 corner square markers fit inside the frame.")
+                    Text("1. Align the printed A4 sheet inside the portrait A4 frame on screen.")
+                    Text("2. Match the 4 printed corner squares inside the 4 corner targets, and keep the top-right QR code visible.")
+                    Text("3. Place the sheet flat under bright, even lighting (tap the screen to focus if blurry).")
                     Text("4. Remind learners to shade circles completely with a dark #2 pencil or black/blue pen.")
-                    Text("5. Any lightly shaded, erased, or double-marked items will be flagged for your manual verification before saving.")
+                    Text("5. Lightly shaded, erased, or double-marked items will be flagged for verification before saving.")
                 }
             },
             confirmButton = {
@@ -876,7 +1200,6 @@ private fun VerificationReviewPanel(
     val mcqLabels = OmrSheetLayout.mcqLabels(session.exam.mcqChoicesCount)
     val tfLabels = OmrSheetLayout.tfLabels()
 
-    // Sort flagged items first for fast teacher verification, followed by remaining items
     val indexedItems = editableItems.mapIndexed { idx, item -> idx to item }
         .sortedByDescending { (_, item) -> item.reviewReason != ReviewReason.NONE && !item.manuallyVerified }
 
@@ -938,7 +1261,7 @@ private fun VerificationReviewPanel(
             }
         }
 
-        // Wrong test paper warning card (until teacher explicitly confirms to proceed)
+        // Wrong test paper warning card
         if (session.mismatchWarning != null && !mismatchProceedConfirmed) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -973,7 +1296,7 @@ private fun VerificationReviewPanel(
             }
         }
 
-        // Missing answer key notice (when teacher proceeds onto a paper whose exam has no answer key yet)
+        // Missing answer key notice
         if (!session.isAnswerKeySheet && !session.hasAnswerKey && (session.mismatchWarning == null || mismatchProceedConfirmed)) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
@@ -1043,7 +1366,6 @@ private fun VerificationReviewPanel(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Rectified Sheet Preview Image
             session.omrOutput.rectifiedPreviewBitmap?.let { bmp ->
                 item {
                     Card(

@@ -5,16 +5,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RectF
 import com.example.data.local.ExamEntity
 import com.example.data.model.DetectedItemAnswer
 import com.example.data.model.ReviewReason
 import com.example.data.model.ScanSensitivity
 import com.example.domain.scoring.SheetCodeGenerator
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 enum class AlignmentStatus {
@@ -43,17 +45,26 @@ data class OmrScanOutput(
 
 object OmrScannerEngine {
 
+    private val ANGLE_COS = DoubleArray(16) { i -> cos(i * 2.0 * PI / 16.0) }
+    private val ANGLE_SIN = DoubleArray(16) { i -> sin(i * 2.0 * PI / 16.0) }
+
     private data class GrayImage(
         val width: Int,
         val height: Int,
         val gray: IntArray,
+        val integral: LongArray,
         val binary: ByteArray // 1 = dark, 0 = light
+    )
+
+    private data class CornerCandidate(
+        val point: SheetPoint,
+        val score: Float
     )
 
     fun inspectLiveFrame(bitmap: Bitmap): LiveFramePreviewStatus {
         val qr = QrCodeCodec.decodeFromBitmap(bitmap)
-        val grayImg = buildGrayAndBinary(bitmap, maxDim = 800)
-        val corners = findCornerFiducials(grayImg)
+        val grayImg = buildGrayAndBinary(bitmap, maxDim = 1150)
+        val corners = findCornerFiducials(grayImg, qr)
         val foundCount = corners.count { it != null }
         val status = when {
             foundCount == 4 -> AlignmentStatus.ALIGNED_4_CORNERS
@@ -61,9 +72,10 @@ object OmrScannerEngine {
             else -> AlignmentStatus.NOT_FOUND
         }
         val msg = when {
-            foundCount < 3 -> "Align all 4 corner markers inside the guide"
-            qr == null -> "Corners aligned — hold steady to read sheet QR code"
-            foundCount == 3 -> "QR locked (${qr.payload.sheetCode}) — bring 4th corner into view"
+            foundCount < 3 -> "Fit all 4 corner squares inside the A4 frame"
+            qr == null && foundCount == 4 -> "4/4 corners locked — hold steady to read QR"
+            qr == null -> "3/4 corners found — bring 4th corner into A4 frame"
+            foundCount == 3 -> "QR locked (${qr.payload.sheetCode}) — 4th corner estimated"
             else -> "Ready! Sheet ${qr.payload.sheetCode} locked"
         }
         return LiveFramePreviewStatus(
@@ -76,8 +88,8 @@ object OmrScannerEngine {
 
     /**
      * Full structured OMR pipeline:
-     * 1) Decode QR code (with 0/90/180/270 orientation recovery)
-     * 2) Detect 4 concentric corner fiducial markers
+     * 1) Decode QR code (raw + 0/90/180/270 + post-homography rectified QR crop fallback)
+     * 2) Detect 4 concentric corner fiducial markers (dual-pass adaptive threshold + rotation-invariant radial check)
      * 3) Solve 4-point perspective homography
      * 4) Sample each bubble interior vs outer white paper ring
      * 5) Classify solid / light / multiple / erased / blank & render rectified overlay preview
@@ -88,8 +100,9 @@ object OmrScannerEngine {
         examLookup: ((Long) -> ExamEntity?)?,
         sensitivity: ScanSensitivity
     ): OmrScanOutput {
-        // Attempt QR decode across orientations if needed
         var workingBitmap = sourceBitmap
+        var rotatedCreated = false
+
         var qrOutput = QrCodeCodec.decodeFromBitmap(workingBitmap, requireTopRightQuadrant = false)
         if (qrOutput == null) {
             for (angle in listOf(90f, 180f, 270f)) {
@@ -97,10 +110,69 @@ object OmrScannerEngine {
                 val attempt = QrCodeCodec.decodeFromBitmap(rotated, requireTopRightQuadrant = true)
                 if (attempt != null) {
                     workingBitmap = rotated
+                    rotatedCreated = true
                     qrOutput = attempt
                     break
                 } else {
                     rotated.recycle()
+                }
+            }
+        }
+
+        val grayImg = buildGrayAndBinary(workingBitmap, maxDim = 1800)
+        val scaleX = workingBitmap.width.toFloat() / grayImg.width.toFloat()
+        val scaleY = workingBitmap.height.toFloat() / grayImg.height.toFloat()
+
+        val rawCorners = findCornerFiducials(grayImg, qrOutput)
+        val foundCount = rawCorners.count { it != null }
+        if (foundCount < 3) {
+            if (rotatedCreated) workingBitmap.recycle()
+            return OmrScanOutput(
+                success = false,
+                qrPayload = qrOutput?.payload,
+                alignmentStatus = AlignmentStatus.NOT_FOUND,
+                detectedCorners = rawCorners.filterNotNull(),
+                rectifiedPreviewBitmap = null,
+                detectedAnswers = emptyList(),
+                flaggedCount = 0,
+                errorMessage = "Could not detect the 4 corner alignment markers ($foundCount/4 found). Fit all 4 corner squares inside the A4 frame on a flat surface."
+            )
+        }
+
+        var completedCorners = completeFourCorners(rawCorners, grayImg.width, grayImg.height)
+        val alignmentStatus = if (foundCount == 4) {
+            AlignmentStatus.ALIGNED_4_CORNERS
+        } else {
+            AlignmentStatus.ESTIMATED_3_CORNERS
+        }
+
+        // Fixed canonical fiducials & QR placement across all exams
+        val canonicalFiducials = listOf(
+            OmrSheetLayout.TOP_LEFT_FIDUCIAL,
+            OmrSheetLayout.TOP_RIGHT_FIDUCIAL,
+            OmrSheetLayout.BOTTOM_LEFT_FIDUCIAL,
+            OmrSheetLayout.BOTTOM_RIGHT_FIDUCIAL
+        )
+
+        // Post-corner rectified QR recovery (handles skewed/rotated sheets where raw QR failed)
+        if (qrOutput == null) {
+            val tl = completedCorners[0]
+            val tr = completedCorners[1]
+            val bl = completedCorners[2]
+            val br = completedCorners[3]
+            val cornerOrientations = listOf(
+                listOf(tl, tr, bl, br), // 0 deg
+                listOf(br, bl, tr, tl), // 180 deg
+                listOf(tr, br, tl, bl), // 90 deg CCW sheet
+                listOf(bl, tl, br, tr)  // 90 deg CW sheet
+            )
+            for (orientedCorners in cornerOrientations) {
+                val fullResOriented = orientedCorners.map { SheetPoint(it.x * scaleX, it.y * scaleY) }
+                val recoveredQr = tryDecodeRectifiedQr(workingBitmap, fullResOriented, canonicalFiducials)
+                if (recoveredQr != null) {
+                    qrOutput = recoveredQr
+                    completedCorners = orientedCorners
+                    break
                 }
             }
         }
@@ -111,6 +183,7 @@ object OmrScannerEngine {
         }
 
         if (resolvedExam == null) {
+            if (rotatedCreated) workingBitmap.recycle()
             return OmrScanOutput(
                 success = false,
                 qrPayload = qrOutput?.payload,
@@ -120,37 +193,11 @@ object OmrScannerEngine {
                 detectedAnswers = emptyList(),
                 flaggedCount = 0,
                 errorMessage = if (qrOutput == null) {
-                    "Could not detect the sheet QR code. Ensure good lighting and frame the entire A4 sheet."
+                    "Could not detect the sheet QR code. Ensure good lighting and align the A4 sheet inside the guide."
                 } else {
                     "Examination #${qrOutput.payload.examId} was not found in this device's database."
                 }
             )
-        }
-
-        val grayImg = buildGrayAndBinary(workingBitmap, maxDim = 1400)
-        val scaleX = workingBitmap.width.toFloat() / grayImg.width.toFloat()
-        val scaleY = workingBitmap.height.toFloat() / grayImg.height.toFloat()
-
-        val rawCorners = findCornerFiducials(grayImg)
-        val foundCount = rawCorners.count { it != null }
-        if (foundCount < 3) {
-            return OmrScanOutput(
-                success = false,
-                qrPayload = qrOutput?.payload,
-                alignmentStatus = AlignmentStatus.NOT_FOUND,
-                detectedCorners = rawCorners.filterNotNull(),
-                rectifiedPreviewBitmap = null,
-                detectedAnswers = emptyList(),
-                flaggedCount = 0,
-                errorMessage = "Could not detect the 4 corner alignment markers ($foundCount/4 found). Keep the whole printed border inside the camera frame on a contrasting surface."
-            )
-        }
-
-        val completedCorners = completeFourCorners(rawCorners, grayImg.width, grayImg.height)
-        val alignmentStatus = if (foundCount == 4) {
-            AlignmentStatus.ALIGNED_4_CORNERS
-        } else {
-            AlignmentStatus.ESTIMATED_3_CORNERS
         }
 
         val geometry = OmrSheetLayout.computeGeometry(resolvedExam)
@@ -163,7 +210,9 @@ object OmrScannerEngine {
 
         // Homography: canonical A4 -> grayImg coordinates
         val homography = solveHomography(canonicalPts, completedCorners)
-            ?: return OmrScanOutput(
+        if (homography == null) {
+            if (rotatedCreated) workingBitmap.recycle()
+            return OmrScanOutput(
                 success = false,
                 qrPayload = qrOutput?.payload,
                 alignmentStatus = AlignmentStatus.NOT_FOUND,
@@ -173,6 +222,7 @@ object OmrScannerEngine {
                 flaggedCount = 0,
                 errorMessage = "Sheet perspective was too skewed to calibrate. Hold camera parallel above the page."
             )
+        }
 
         // Evaluate every bubble in the canonical geometry
         val detectedAnswers = geometry.itemRows.map { row ->
@@ -198,6 +248,7 @@ object OmrScannerEngine {
             geometry = geometry,
             detectedAnswers = detectedAnswers
         )
+        if (rotatedCreated) workingBitmap.recycle()
 
         val flaggedCount = detectedAnswers.count { it.reviewReason != ReviewReason.NONE }
 
@@ -210,6 +261,46 @@ object OmrScannerEngine {
             detectedAnswers = detectedAnswers,
             flaggedCount = flaggedCount
         )
+    }
+
+    private fun tryDecodeRectifiedQr(
+        source: Bitmap,
+        srcCorners: List<SheetPoint>,
+        canonicalFiducials: List<SheetPoint>
+    ): QrDecodeOutput? {
+        if (srcCorners.size != 4 || canonicalFiducials.size != 4) return null
+        val cropSize = 320
+        val pad = 16f
+        val qrLeft = OmrSheetLayout.QR_LEFT - pad
+        val qrTop = OmrSheetLayout.QR_TOP - pad
+        val qrSpan = OmrSheetLayout.QR_SIZE + pad * 2f
+        val scale = cropSize.toFloat() / qrSpan
+
+        val srcPts = floatArrayOf(
+            srcCorners[0].x, srcCorners[0].y,
+            srcCorners[1].x, srcCorners[1].y,
+            srcCorners[2].x, srcCorners[2].y,
+            srcCorners[3].x, srcCorners[3].y
+        )
+        val dstPts = floatArrayOf(
+            (canonicalFiducials[0].x - qrLeft) * scale, (canonicalFiducials[0].y - qrTop) * scale,
+            (canonicalFiducials[1].x - qrLeft) * scale, (canonicalFiducials[1].y - qrTop) * scale,
+            (canonicalFiducials[2].x - qrLeft) * scale, (canonicalFiducials[2].y - qrTop) * scale,
+            (canonicalFiducials[3].x - qrLeft) * scale, (canonicalFiducials[3].y - qrTop) * scale
+        )
+
+        val matrix = Matrix()
+        if (!matrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)) return null
+
+        val crop = Bitmap.createBitmap(cropSize, cropSize, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(crop)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(source, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+            QrCodeCodec.decodeSingleCrop(crop)
+        } finally {
+            crop.recycle()
+        }
     }
 
     private fun classifyItem(
@@ -297,7 +388,7 @@ object OmrScannerEngine {
         val edge = projectPoint(h, (canonX + canonRadius).toDouble(), canonY.toDouble())
         val cx = center.x
         val cy = center.y
-        val imgR = hypot(edge.x - cx, edge.y - cy).coerceIn(3f, 45f)
+        val imgR = hypot(edge.x - cx, edge.y - cy).coerceIn(3f, 55f)
 
         val outerR = (imgR * 1.65f).roundToInt()
         val innerRMax = imgR * 0.62f
@@ -318,7 +409,6 @@ object OmrScannerEngine {
                 val d = sqrt(dx * dx + dy * dy)
                 if (d in ringRMin..ringRMax) {
                     val lum = img.gray[y * img.width + x]
-                    // Ignore printed letters/adjacent strokes by weighting lighter paper pixels
                     if (lum > 110) {
                         ringSum += lum
                         ringCount++
@@ -376,7 +466,6 @@ object OmrScannerEngine {
             gray[i] = (r * 77 + g * 150 + b * 29) shr 8
         }
 
-        // Integral image for fast adaptive local thresholding
         val iw = w + 1
         val integral = LongArray(iw * (h + 1))
         for (y in 0 until h) {
@@ -390,76 +479,169 @@ object OmrScannerEngine {
             }
         }
 
-        val radius = (min(w, h) / 26).coerceIn(10, 38)
+        val radius = (min(w, h) / 18).coerceIn(14, 52)
         val binary = ByteArray(w * h)
         for (y in 0 until h) {
             val y1 = max(0, y - radius)
             val y2 = min(h - 1, y + radius)
+            val y1Row = y1 * iw
+            val y2Row = (y2 + 1) * iw
             for (x in 0 until w) {
                 val x1 = max(0, x - radius)
                 val x2 = min(w - 1, x + radius)
                 val count = (x2 - x1 + 1) * (y2 - y1 + 1)
-                val sum = integral[(y2 + 1) * iw + (x2 + 1)] -
-                    integral[y1 * iw + (x2 + 1)] -
-                    integral[(y2 + 1) * iw + x1] +
-                    integral[y1 * iw + x1]
+                val sum = integral[y2Row + x2 + 1] -
+                    integral[y1Row + x2 + 1] -
+                    integral[y2Row + x1] +
+                    integral[y1Row + x1]
                 val localMean = sum.toFloat() / count.toFloat()
                 val idx = y * w + x
-                binary[idx] = if (gray[idx] < localMean * 0.82f && gray[idx] < 185) 1 else 0
+                binary[idx] = if (gray[idx] < localMean * 0.85f && gray[idx] < 194) 1 else 0
             }
         }
 
-        return GrayImage(w, h, gray, binary)
+        return GrayImage(w, h, gray, integral, binary)
     }
 
     /**
-     * Searches the 4 corner regions for concentric bullseye fiducial squares:
-     * dark outer square -> bright inner ring -> dark center dot.
+     * Secondary adaptive threshold for a specific corner quadrant when primary binarization misses a corner
+     * (e.g., dark desk border pulling down large-window localMean, or soft/low-contrast printing).
      */
-    private fun findCornerFiducials(img: GrayImage): Array<SheetPoint?> {
+    private fun binarizeRegionSmallWindow(
+        img: GrayImage,
+        sx: Int,
+        sy: Int,
+        ex: Int,
+        ey: Int
+    ): ByteArray {
         val w = img.width
         val h = img.height
-        val searchW = (w * 0.30f).roundToInt()
-        val searchH = (h * 0.26f).roundToInt()
+        val iw = w + 1
+        val regW = ex - sx
+        val regH = ey - sy
+        val out = ByteArray(regW * regH)
+        val radius = (min(w, h) / 40).coerceIn(6, 18)
 
-        val tl = findBullseyeInRegion(img, 0, 0, searchW, searchH, cornerX = 0f, cornerY = 0f)
-        val tr = findBullseyeInRegion(img, w - searchW, 0, w, searchH, cornerX = w.toFloat(), cornerY = 0f)
-        val bl = findBullseyeInRegion(img, 0, h - searchH, searchW, h, cornerX = 0f, cornerY = h.toFloat())
-        val br = findBullseyeInRegion(img, w - searchW, h - searchH, w, h, cornerX = w.toFloat(), cornerY = h.toFloat())
-        return arrayOf(tl, tr, bl, br)
+        for (y in sy until ey) {
+            val y1 = max(0, y - radius)
+            val y2 = min(h - 1, y + radius)
+            val y1Row = y1 * iw
+            val y2Row = (y2 + 1) * iw
+            val outOff = (y - sy) * regW
+            for (x in sx until ex) {
+                val x1 = max(0, x - radius)
+                val x2 = min(w - 1, x + radius)
+                val count = (x2 - x1 + 1) * (y2 - y1 + 1)
+                val sum = img.integral[y2Row + x2 + 1] -
+                    img.integral[y1Row + x2 + 1] -
+                    img.integral[y2Row + x1] +
+                    img.integral[y1Row + x1]
+                val localMean = sum.toFloat() / count.toFloat()
+                val g = img.gray[y * w + x]
+                out[outOff + (x - sx)] = if (g < localMean * 0.91f && g < 210) 1 else 0
+            }
+        }
+        return out
     }
 
-    private fun findBullseyeInRegion(
+    /**
+     * Searches the 4 wider corner quadrants for concentric bullseye fiducial squares:
+     * dark outer square -> bright inner ring -> dark center dot.
+     * Uses top-K candidates per quadrant + global A4 quadrilateral geometric verification.
+     */
+    private fun findCornerFiducials(
         img: GrayImage,
-        startX: Int,
-        startY: Int,
-        endX: Int,
-        endY: Int,
-        cornerX: Float,
-        cornerY: Float
-    ): SheetPoint? {
-        val sx = startX.coerceIn(1, img.width - 2)
-        val sy = startY.coerceIn(1, img.height - 2)
-        val ex = endX.coerceIn(sx + 1, img.width - 1)
-        val ey = endY.coerceIn(sy + 1, img.height - 1)
+        qrHint: QrDecodeOutput? = null
+    ): Array<SheetPoint?> {
+        val w = img.width
+        val h = img.height
+        // Wide search quadrants accommodate full-screen 9:20 phone preview vs 4:3 sensor crops
+        val searchW = (w * 0.46f).roundToInt()
+        val searchH = (h * 0.44f).roundToInt()
 
+        val qrExclCenter = qrHint?.let {
+            SheetPoint(it.centerXNorm * w, it.centerYNorm * h)
+        }
+        val qrExclRadius = min(w, h) * 0.085f
+
+        val quadSpecs = listOf(
+            intArrayOf(0, 0, searchW, searchH, 0, 0),
+            intArrayOf(w - searchW, 0, w, searchH, w, 0),
+            intArrayOf(0, h - searchH, searchW, h, 0, h),
+            intArrayOf(w - searchW, h - searchH, w, h, w, h)
+        )
+
+        val candidatesPerQuad = quadSpecs.mapIndexed { idx, spec ->
+            val sx = spec[0].coerceIn(1, w - 2)
+            val sy = spec[1].coerceIn(1, h - 2)
+            val ex = spec[2].coerceIn(sx + 1, w - 1)
+            val ey = spec[3].coerceIn(sy + 1, h - 1)
+            val cx = spec[4].toFloat()
+            val cy = spec[5].toFloat()
+
+            var cands = findBullseyeCandidatesInRegion(
+                img = img,
+                regionBinary = null,
+                sx = sx, sy = sy, ex = ex, ey = ey,
+                cornerX = cx, cornerY = cy,
+                qrExclCenter = if (idx == 1) qrExclCenter else null,
+                qrExclRadius = qrExclRadius
+            )
+            // Fallback localized contrast pass if primary thresholding found nothing in this corner
+            if (cands.isEmpty()) {
+                val localBin = binarizeRegionSmallWindow(img, sx, sy, ex, ey)
+                cands = findBullseyeCandidatesInRegion(
+                    img = img,
+                    regionBinary = localBin,
+                    sx = sx, sy = sy, ex = ex, ey = ey,
+                    cornerX = cx, cornerY = cy,
+                    qrExclCenter = if (idx == 1) qrExclCenter else null,
+                    qrExclRadius = qrExclRadius
+                )
+            }
+            cands
+        }
+
+        return selectBestCornerQuad(candidatesPerQuad, w.toFloat(), h.toFloat())
+    }
+
+    private fun findBullseyeCandidatesInRegion(
+        img: GrayImage,
+        regionBinary: ByteArray?,
+        sx: Int,
+        sy: Int,
+        ex: Int,
+        ey: Int,
+        cornerX: Float,
+        cornerY: Float,
+        qrExclCenter: SheetPoint?,
+        qrExclRadius: Float
+    ): List<CornerCandidate> {
         val regW = ex - sx
         val regH = ey - sy
         val visited = BooleanArray(regW * regH)
         val queue = IntArray(regW * regH)
 
-        val minSize = max(8, (min(img.width, img.height) * 0.013f).roundToInt())
-        val maxSize = max(24, (min(img.width, img.height) * 0.095f).roundToInt())
+        val minDim = min(img.width, img.height)
+        val minSize = max(9, (minDim * 0.010f).roundToInt())
+        val maxSize = max(36, (minDim * 0.145f).roundToInt())
+        val maxAreaCap = maxSize * maxSize
 
-        var bestScore = Float.NEGATIVE_INFINITY
-        var bestPoint: SheetPoint? = null
+        val candidates = mutableListOf<CornerCandidate>()
+
+        fun isDark(gx: Int, gy: Int): Boolean {
+            return if (regionBinary != null) {
+                regionBinary[(gy - sy) * regW + (gx - sx)].toInt() == 1
+            } else {
+                img.binary[gy * img.width + gx].toInt() == 1
+            }
+        }
 
         for (y in sy until ey) {
             for (x in sx until ex) {
                 val localIdx = (y - sy) * regW + (x - sx)
-                if (visited[localIdx] || img.binary[y * img.width + x].toInt() == 0) continue
+                if (visited[localIdx] || !isDark(x, y)) continue
 
-                // BFS connected component of dark outer square
                 var head = 0
                 var tail = 0
                 queue[tail++] = localIdx
@@ -470,135 +652,243 @@ object OmrScannerEngine {
                 var minY = y
                 var maxY = y
                 var count = 0
+                var sumX = 0L
+                var sumY = 0L
 
                 while (head < tail) {
                     val cur = queue[head++]
                     val cx = sx + (cur % regW)
                     val cy = sy + (cur / regW)
                     count++
+                    sumX += cx
+                    sumY += cy
                     if (cx < minX) minX = cx
                     if (cx > maxX) maxX = cx
                     if (cy < minY) minY = cy
                     if (cy > maxY) maxY = cy
 
-                    val neighbors = intArrayOf(cx - 1, cy, cx + 1, cy, cx, cy - 1, cx, cy + 1)
-                    for (n in 0 until 4) {
-                        val nx = neighbors[n * 2]
-                        val ny = neighbors[n * 2 + 1]
-                        if (nx in sx until ex && ny in sy until ey) {
-                            val nLocal = (ny - sy) * regW + (nx - sx)
-                            if (!visited[nLocal] && img.binary[ny * img.width + nx].toInt() == 1) {
-                                visited[nLocal] = true
-                                queue[tail++] = nLocal
+                    // 8-connected neighbors prevent thin/rotated borders from breaking at diagonal corners
+                    for (dy in -1..1) {
+                        val ny = cy + dy
+                        if (ny !in sy until ey) continue
+                        val rowOff = (ny - sy) * regW
+                        for (dx in -1..1) {
+                            if (dx == 0 && dy == 0) continue
+                            val nx = cx + dx
+                            if (nx in sx until ex) {
+                                val nLocal = rowOff + (nx - sx)
+                                if (!visited[nLocal] && isDark(nx, ny)) {
+                                    visited[nLocal] = true
+                                    if (tail < queue.size) queue[tail++] = nLocal
+                                }
                             }
                         }
                     }
                 }
 
+                if (count > maxAreaCap) continue
                 val bw = maxX - minX + 1
                 val bh = maxY - minY + 1
                 if (bw !in minSize..maxSize || bh !in minSize..maxSize) continue
 
                 val aspect = bw.toFloat() / bh.toFloat()
-                if (aspect !in 0.65f..1.54f) continue
+                if (aspect !in 0.52f..1.90f) continue
 
                 val area = bw * bh
                 val density = count.toFloat() / area.toFloat()
-                // Concentric bullseye has outer frame dark + inner white ring + center dot => ~0.40..0.86 density
-                if (density !in 0.32f..0.88f) continue
+                if (density !in 0.22f..0.91f) continue
 
-                val centerX = (minX + maxX) / 2f
-                val centerY = (minY + maxY) / 2f
-                val whiteScore = verifyConcentricStructure(img, minX, minY, maxX, maxY)
-                if (whiteScore <= 0f) continue
+                val centroidX = sumX.toFloat() / count.toFloat()
+                val centroidY = sumY.toFloat() / count.toFloat()
 
-                // Ensure clean white quiet zone outside the fiducial (rejects QR finder patterns surrounded by QR modules)
-                val qPad = max(3, (bw * 0.22f).roundToInt())
-                var quietHits = 0
-                var quietTotal = 0
-                val qSamples = listOf(
-                    minX - qPad to centerY.roundToInt(),
-                    maxX + qPad to centerY.roundToInt(),
-                    centerX.roundToInt() to minY - qPad,
-                    centerX.roundToInt() to maxY + qPad,
-                    minX - qPad to minY - qPad,
-                    maxX + qPad to minY - qPad,
-                    minX - qPad to maxY + qPad,
-                    maxX + qPad to maxY + qPad
-                )
-                for ((qx, qy) in qSamples) {
-                    if (qx in 0 until img.width && qy in 0 until img.height) {
-                        quietTotal++
-                        if (img.binary[qy * img.width + qx].toInt() == 0) quietHits++
-                    }
+                if (qrExclCenter != null && hypot(centroidX - qrExclCenter.x, centroidY - qrExclCenter.y) < qrExclRadius) {
+                    continue
                 }
-                if (quietTotal > 0 && quietHits.toFloat() / quietTotal.toFloat() < 0.78f) continue
 
-                val distToCorner = hypot(centerX - cornerX, centerY - cornerY)
+                val concentricScore = scoreConcentricBullseye(
+                    img = img,
+                    cx = centroidX,
+                    cy = centroidY,
+                    bw = bw,
+                    bh = bh,
+                    pixelCount = count
+                )
+                if (concentricScore <= 0f) continue
+
+                val distToCorner = hypot(centroidX - cornerX, centroidY - cornerY)
                 val maxDiag = hypot(regW.toFloat(), regH.toFloat()).coerceAtLeast(1f)
                 val cornerProximity = 1f - (distToCorner / maxDiag)
-                val squareness = 1f - abs(1f - aspect)
+                val squareness = 1f - abs(1f - aspect).coerceAtMost(1f)
 
-                val score = whiteScore * 1.8f + squareness * 1.0f + cornerProximity * 2.5f
-                if (score > bestScore) {
-                    bestScore = score
-                    bestPoint = SheetPoint(centerX, centerY)
-                }
+                val totalScore = concentricScore * 2.2f + squareness * 0.8f + cornerProximity * 1.1f
+                candidates.add(CornerCandidate(SheetPoint(centroidX, centroidY), totalScore))
             }
         }
-        return bestPoint
+
+        return candidates.sortedByDescending { it.score }.take(6)
     }
 
-    private fun verifyConcentricStructure(
+    /**
+     * Rotation-invariant grayscale verification of the concentric bullseye fiducial:
+     * center dot (dark) -> white ring (~0.45 * hs) -> dark outer frame (~0.75..1.05 * hs) -> outer paper margin.
+     */
+    private fun scoreConcentricBullseye(
         img: GrayImage,
-        minX: Int,
-        minY: Int,
-        maxX: Int,
-        maxY: Int
+        cx: Float,
+        cy: Float,
+        bw: Int,
+        bh: Int,
+        pixelCount: Int
     ): Float {
-        val bw = maxX - minX + 1
-        val bh = maxY - minY + 1
-        val cx = (minX + maxX) / 2
-        val cy = (minY + maxY) / 2
+        // Printed fiducial area = (2*hs)^2 - (1.24*hs)^2 + (0.48*hs)^2 = 2.6928 * hs^2
+        val hsArea = sqrt(pixelCount.toFloat() / 2.6928f)
+        val hsBox = min(bw, bh) * 0.48f
+        val hs = ((hsArea + hsBox) * 0.5f).coerceAtLeast(4.5f)
 
-        // Sample ring at ~21% width from center (true midpoint of white ring)
-        var whiteRingHits = 0
-        var whiteRingTotal = 0
-        val rx = max(1, (bw * 0.21f).roundToInt())
-        val ry = max(1, (bh * 0.21f).roundToInt())
-        for (dy in listOf(-ry, 0, ry)) {
-            for (dx in listOf(-rx, 0, rx)) {
-                if (dx == 0 && dy == 0) continue
-                val sx = (cx + dx).coerceIn(0, img.width - 1)
-                val sy = (cy + dy).coerceIn(0, img.height - 1)
-                whiteRingTotal++
-                if (img.binary[sy * img.width + sx].toInt() == 0) whiteRingHits++
+        // 1) Dark center dot (~0..0.20 * hs)
+        val centerR = (hs * 0.16f).roundToInt().coerceIn(0, 4)
+        var centerSum = 0
+        var centerCount = 0
+        val icx = cx.roundToInt()
+        val icy = cy.roundToInt()
+        for (dy in -centerR..centerR) {
+            val py = (icy + dy).coerceIn(0, img.height - 1)
+            for (dx in -centerR..centerR) {
+                val px = (icx + dx).coerceIn(0, img.width - 1)
+                centerSum += img.gray[py * img.width + px]
+                centerCount++
             }
         }
+        val centerMean = centerSum.toFloat() / centerCount.coerceAtLeast(1).toFloat()
 
-        val ringRatio = whiteRingHits.toFloat() / whiteRingTotal.toFloat()
-        if (ringRatio < 0.60f) return -1f
+        // 2) Inner bright white ring at r = 0.45 * hs (inside [0.34*hs .. 0.62*hs] at ALL rotations)
+        val ringR = hs * 0.45f
+        val ringGrays = IntArray(16)
+        var ringSum = 0
+        for (i in 0 until 16) {
+            val sx = (cx + ringR * ANGLE_COS[i]).roundToInt().coerceIn(0, img.width - 1)
+            val sy = (cy + ringR * ANGLE_SIN[i]).roundToInt().coerceIn(0, img.height - 1)
+            val g = img.gray[sy * img.width + sx]
+            ringGrays[i] = g
+            ringSum += g
+        }
+        val ringMean = ringSum.toFloat() / 16f
+        if (ringMean - centerMean < 12f) return -1f
 
-        // Check dark perimeter border (~41% width from center)
-        var borderHits = 0
-        var borderTotal = 0
-        val bx = max(1, (bw * 0.41f).roundToInt())
-        val by = max(1, (bh * 0.41f).roundToInt())
-        for (dy in listOf(-by, 0, by)) {
-            for (dx in listOf(-bx, 0, bx)) {
-                if (dx == 0 && dy == 0) continue
-                val sx = (cx + dx).coerceIn(0, img.width - 1)
-                val sy = (cy + dy).coerceIn(0, img.height - 1)
-                borderTotal++
-                if (img.binary[sy * img.width + sx].toInt() == 1) borderHits++
+        // 3) Outer dark frame along 16 rays (handles 0..45 deg rotation via min across 0.74..1.08 * hs)
+        val outerRadii = floatArrayOf(hs * 0.74f, hs * 0.88f, hs * 1.04f)
+        val outerMinGrays = IntArray(16)
+        var outerSum = 0
+        for (i in 0 until 16) {
+            var minG = 255
+            for (r in outerRadii) {
+                val sx = (cx + r * ANGLE_COS[i]).roundToInt().coerceIn(0, img.width - 1)
+                val sy = (cy + r * ANGLE_SIN[i]).roundToInt().coerceIn(0, img.height - 1)
+                val g = img.gray[sy * img.width + sx]
+                if (g < minG) minG = g
+            }
+            outerMinGrays[i] = minG
+            outerSum += minG
+        }
+        val outerDarkMean = outerSum.toFloat() / 16f
+        val ringContrast = ringMean - outerDarkMean
+        if (ringContrast < 20f) return -1f
+
+        val midThresh = (ringMean + outerDarkMean) * 0.5f
+        var ringBrightCount = 0
+        var outerDarkCount = 0
+        for (i in 0 until 16) {
+            if (ringGrays[i] > midThresh) ringBrightCount++
+            if (outerMinGrays[i] < midThresh + 8f) outerDarkCount++
+        }
+        if (ringBrightCount < 11 || outerDarkCount < 12) return -1f
+
+        // 4) Gentle quiet-zone check outside fiducial (rejects QR finder patterns packed inside QR data,
+        // while allowing real corners even near a dark desk edge or nearby header text)
+        val qDist = hs * 1.48f
+        var brightOutside = 0
+        var checkedOutside = 0
+        val outsideThresh = outerDarkMean + max(16f, ringContrast * 0.35f)
+        for (i in 0 until 16 step 2) {
+            val qx = (cx + qDist * ANGLE_COS[i]).roundToInt()
+            val qy = (cy + qDist * ANGLE_SIN[i]).roundToInt()
+            if (qx in 0 until img.width && qy in 0 until img.height) {
+                checkedOutside++
+                if (img.gray[qy * img.width + qx] >= outsideThresh) brightOutside++
             }
         }
-        val borderRatio = borderHits.toFloat() / borderTotal.toFloat()
-        if (borderRatio < 0.60f) return -1f
+        if (checkedOutside >= 4 && brightOutside < 3) return -1f
 
-        // Bonus for center dot
-        val centerDark = img.binary[cy.coerceIn(0, img.height - 1) * img.width + cx.coerceIn(0, img.width - 1)].toInt() == 1
-        return ringRatio + borderRatio + if (centerDark) 0.5f else 0f
+        val contrastNorm = (ringContrast / 120f).coerceIn(0f, 1.5f)
+        return (ringBrightCount / 16f) + (outerDarkCount / 16f) + contrastNorm
+    }
+
+    /**
+     * Picks the best 4-corner quadrilateral (or best 3-corner parallelogram fallback) from candidate lists.
+     */
+    private fun selectBestCornerQuad(
+        quads: List<List<CornerCandidate>>,
+        w: Float,
+        h: Float
+    ): Array<SheetPoint?> {
+        val tls = quads[0]
+        val trs = quads[1]
+        val bls = quads[2]
+        val brs = quads[3]
+
+        if (tls.isNotEmpty() && trs.isNotEmpty() && bls.isNotEmpty() && brs.isNotEmpty()) {
+            var bestQuadScore = Float.NEGATIVE_INFINITY
+            var bestQuad: Array<SheetPoint?>? = null
+
+            for (tl in tls) {
+                for (tr in trs) {
+                    val topW = tr.point.x - tl.point.x
+                    if (topW < w * 0.18f) continue
+                    for (bl in bls) {
+                        val leftH = bl.point.y - tl.point.y
+                        if (leftH < h * 0.22f) continue
+                        for (br in brs) {
+                            val botW = br.point.x - bl.point.x
+                            val rightH = br.point.y - tr.point.y
+                            if (botW < w * 0.18f || rightH < h * 0.22f) continue
+
+                            val wRatio = min(topW, botW) / max(topW, botW)
+                            val hRatio = min(leftH, rightH) / max(leftH, rightH)
+                            if (wRatio < 0.58f || hRatio < 0.58f) continue
+
+                            val avgW = (topW + botW) * 0.5f
+                            val avgH = (leftH + rightH) * 0.5f
+                            val quadAspect = avgW / avgH
+                            if (quadAspect !in 0.36f..1.25f) continue
+
+                            val skewY = abs((tr.point.y - tl.point.y) - (br.point.y - bl.point.y))
+                            val skewX = abs((bl.point.x - tl.point.x) - (br.point.x - tr.point.x))
+                            if (skewY > avgH * 0.35f || skewX > avgW * 0.35f) continue
+
+                            // Ideal fiducial bounding ratio is 515 / 762 = 0.676
+                            val aspectBonus = (1f - abs(quadAspect - 0.676f)).coerceAtLeast(0f)
+                            val rectBonus = wRatio + hRatio
+                            val score = tl.score + tr.score + bl.score + br.score +
+                                rectBonus * 1.6f + aspectBonus * 1.4f
+
+                            if (score > bestQuadScore) {
+                                bestQuadScore = score
+                                bestQuad = arrayOf(tl.point, tr.point, bl.point, br.point)
+                            }
+                        }
+                    }
+                }
+            }
+            if (bestQuad != null) return bestQuad
+        }
+
+        // Fallback: if 1 corner was occluded or geometry was strict, pick best per quadrant
+        return arrayOf(
+            tls.firstOrNull()?.point,
+            trs.firstOrNull()?.point,
+            bls.firstOrNull()?.point,
+            brs.firstOrNull()?.point
+        )
     }
 
     private fun completeFourCorners(
@@ -650,7 +940,6 @@ object OmrScannerEngine {
             a[r2][6] = -dy * sx; a[r2][7] = -dy * sy; a[r2][8] = dy
         }
 
-        // Gaussian elimination with partial pivoting
         for (col in 0 until 8) {
             var pivot = col
             for (row in col + 1 until 8) {
@@ -715,7 +1004,6 @@ object OmrScannerEngine {
         matrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)
         canvas.drawBitmap(source, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
 
-        // Overlay detected rings
         val okStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2.6f
