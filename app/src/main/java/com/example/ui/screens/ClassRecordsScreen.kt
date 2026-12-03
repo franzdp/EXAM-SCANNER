@@ -140,20 +140,28 @@ fun ClassRecordsScreen(
     }
 
     val classLearners = remember(learners, selectedGrade, selectedSection) {
+        val targetSec = selectedSection.trim()
         learners.filter { l ->
             l.gradeLevelCode == selectedGrade.code &&
-                (selectedSection == "All" || l.section.equals(selectedSection, ignoreCase = true))
-        }.sortedWith(compareBy<LearnerEntity> { it.section.lowercase(Locale.US) }.thenBy { it.id })
+                (targetSec == "All" || l.section.trim().equals(targetSec, ignoreCase = true))
+        }.sortedWith(compareBy<LearnerEntity> { it.section.trim().lowercase(Locale.US) }.thenBy { it.id })
     }
 
     val classExams = remember(exams, selectedGrade, selectedSection, classLearners, scanResults, allSheets) {
         val learnerIds = classLearners.map { it.id }.toSet()
+        val targetSec = selectedSection.trim()
         exams.filter { ex ->
             val gradeMatch = ex.gradeLevelCode == selectedGrade.code
-            val secMatch = selectedSection == "All" ||
-                ex.section.isBlank() ||
-                ex.section.equals(selectedSection, ignoreCase = true) ||
-                scanResults.any { r -> r.examId == ex.id && r.learnerId in learnerIds } ||
+            val exSec = ex.section.trim()
+            val secMatch = targetSec == "All" ||
+                exSec.isBlank() ||
+                exSec.equals(targetSec, ignoreCase = true) ||
+                scanResults.any { r ->
+                    r.examId == ex.id && (
+                        (r.learnerId != null && r.learnerId in learnerIds) ||
+                            r.gradeSection.contains(targetSec, ignoreCase = true)
+                        )
+                } ||
                 allSheets.any { s -> s.examId == ex.id && !s.isAnswerKeySheet && s.learnerId in learnerIds }
             gradeMatch && secMatch
         }
@@ -184,24 +192,35 @@ fun ClassRecordsScreen(
     val displayedExamIds = remember(displayedExams) { displayedExams.map { it.id }.toSet() }
     val classLearnerIds = remember(classLearners) { classLearners.map { it.id }.toSet() }
 
-    val matchingResults = remember(scanResults, displayedExamIds, classLearnerIds, selectedGrade, selectedSection) {
-        scanResults.filter { res ->
-            res.examId in displayedExamIds && (
+    val candidateExamResults = remember(scanResults, displayedExamIds) {
+        scanResults.filter { it.examId in displayedExamIds }
+    }
+
+    val resultsByExamAndLearner = remember(classLearners, displayedExams, candidateExamResults, allSheets) {
+        ScoringEngine.resolveLearnerScanMap(
+            learners = classLearners,
+            exams = displayedExams,
+            results = candidateExamResults,
+            sheets = allSheets
+        )
+    }
+
+    val resolvedResultIds = remember(resultsByExamAndLearner) {
+        resultsByExamAndLearner.values.map { it.id }.toSet()
+    }
+
+    val matchingResults = remember(candidateExamResults, resolvedResultIds, classLearnerIds, selectedGrade, selectedSection) {
+        val targetSec = selectedSection.trim()
+        candidateExamResults.filter { res ->
+            res.id in resolvedResultIds ||
                 (res.learnerId != null && res.learnerId in classLearnerIds) ||
-                    (selectedSection == "All" && res.gradeSection.contains(selectedGrade.displayName, ignoreCase = true)) ||
-                    (selectedSection != "All" && res.gradeSection.contains(selectedSection, ignoreCase = true))
-                )
+                (targetSec == "All" && res.gradeSection.contains(selectedGrade.displayName, ignoreCase = true)) ||
+                (targetSec != "All" && res.gradeSection.contains(targetSec, ignoreCase = true))
         }
     }
 
-    val resultsByExamAndLearner = remember(matchingResults) {
-        matchingResults
-            .filter { it.learnerId != null }
-            .associateBy { it.examId to it.learnerId!! }
-    }
-
-    val unassignedScans = remember(matchingResults, classLearnerIds) {
-        matchingResults.filter { it.learnerId == null || it.learnerId !in classLearnerIds }
+    val unassignedScans = remember(matchingResults, resolvedResultIds) {
+        matchingResults.filter { it.id !in resolvedResultIds }
     }
 
     val classAverage = remember(matchingResults) {
@@ -801,9 +820,9 @@ private fun LearnerClassRecordCard(
                         ) {
                             Text(
                                 text = if (res != null) {
-                                    "${ex.subjectCode} ${ex.examTypeCode}: ${res.correctCount}/${res.totalItems}"
+                                    "${ex.subjectName} (${ex.examTypeCode}): ${res.correctCount}/${res.totalItems}"
                                 } else {
-                                    "${ex.subjectCode} ${ex.examTypeCode}: —"
+                                    "${ex.subjectName} (${ex.examTypeCode}): —"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,

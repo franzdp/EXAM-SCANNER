@@ -287,8 +287,9 @@ fun OmrScannerScreen(
             return
         }
 
-        val sheetCode = output.qrPayload?.sheetCode
-            ?: if (scanMode == ScanMode.ANSWER_KEY) SheetCodeGenerator.ANSWER_KEY_CODE else "MANUAL_SCAN"
+        val cleanSheetCode = (output.qrPayload?.sheetCode
+            ?: if (scanMode == ScanMode.ANSWER_KEY) SheetCodeGenerator.ANSWER_KEY_CODE else "MANUAL_SCAN").trim()
+        val sheetCode = cleanSheetCode
         val isKeySheet = scanMode == ScanMode.ANSWER_KEY ||
             sheetCode.equals(SheetCodeGenerator.ANSWER_KEY_CODE, ignoreCase = true)
 

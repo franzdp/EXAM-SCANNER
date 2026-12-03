@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.local.ExamEntity
+import com.example.data.local.LearnerEntity
+import com.example.data.local.ScanResultEntity
 import com.example.data.model.DetectedItemAnswer
 import com.example.data.model.ExamType
 import com.example.data.model.GradeLevel
@@ -193,5 +195,106 @@ class PureDomainLogicTest {
         assertEquals(1, parsed.learners.size)
         assertEquals("Cruz, Elena", parsed.learners[0].fullName)
         assertEquals("105", parsed.learners[0].learnerNumberId)
+    }
+
+    @Test
+    fun `resolveLearnerScanMap records scores under specific subjects for numbered sheets and re-imported learners`() {
+        val sciExam = ExamEntity(
+            id = 10L,
+            examUuid = "u-sci",
+            schoolName = "BAGACAY ELEMENTARY SCHOOL",
+            teacherName = "Teacher A",
+            subjectName = "Science",
+            subjectCode = "SCI",
+            gradeLevelCode = "5",
+            section = "Rizal",
+            termLabel = "Term 1",
+            examTypeCode = "ST2",
+            mcqCount = 20,
+            mcqChoicesCount = 4,
+            tfCount = 0,
+            totalItems = 20,
+            examDateMillis = 1_700_000_000_000L
+        )
+        val engExam = sciExam.copy(
+            id = 20L,
+            examUuid = "u-eng",
+            subjectName = "English",
+            subjectCode = "ENG"
+        )
+        val learner1 = LearnerEntity(
+            id = 101L,
+            fullName = "Dela Cruz, Juan",
+            gradeLevelCode = "5",
+            section = "Rizal",
+            learnerNumberId = "001"
+        )
+        val learner2 = LearnerEntity(
+            id = 102L,
+            fullName = "Santos, Maria",
+            gradeLevelCode = "5",
+            section = "Rizal",
+            learnerNumberId = "002"
+        )
+
+        // Numbered sheet scan with learnerId = null -> resolves via _001 to learner1 under Science
+        val sciScanNumbered = ScanResultEntity(
+            id = 1L,
+            examId = 10L,
+            sheetCode = "SCI5_T1ST2_001",
+            learnerId = null,
+            learnerName = "Learner #1",
+            gradeSection = "Grade 5 - Rizal",
+            detectedAnswersJson = "[]",
+            correctCount = 18,
+            incorrectCount = 2,
+            unansweredCount = 0,
+            needsReviewCount = 0,
+            totalItems = 20,
+            percentage = 90f,
+            keyVersionUsed = 1,
+            originalCorrectCount = 18,
+            originalPercentage = 90f,
+            originalKeyVersion = 1
+        )
+        // Stale learnerId (after CSV re-import) -> resolves via normalized name to learner2 under English
+        val engScanStaleId = ScanResultEntity(
+            id = 2L,
+            examId = 20L,
+            sheetCode = "ENG5_T1ST2_002",
+            learnerId = 999L,
+            learnerName = "  santos,   maria  ",
+            gradeSection = "Grade 5 - Rizal",
+            detectedAnswersJson = "[]",
+            correctCount = 16,
+            incorrectCount = 4,
+            unansweredCount = 0,
+            needsReviewCount = 0,
+            totalItems = 20,
+            percentage = 80f,
+            keyVersionUsed = 1,
+            originalCorrectCount = 16,
+            originalPercentage = 80f,
+            originalKeyVersion = 1
+        )
+
+        val resolved = ScoringEngine.resolveLearnerScanMap(
+            learners = listOf(learner1, learner2),
+            exams = listOf(sciExam, engExam),
+            results = listOf(sciScanNumbered, engScanStaleId)
+        )
+
+        assertEquals(18, resolved[10L to 101L]?.correctCount)
+        assertEquals(16, resolved[20L to 102L]?.correctCount)
+        assertNull(resolved[10L to 102L])
+        assertNull(resolved[20L to 101L])
+
+        val singleMatched = ScoringEngine.resolveSingleLearnerForScan(
+            exam = sciExam,
+            sheet = null,
+            sheetCode = "SCI5_T1ST2_001",
+            allLearners = listOf(learner1, learner2)
+        )
+        assertEquals(101L, singleMatched?.id)
     }
 }

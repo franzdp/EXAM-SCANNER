@@ -350,9 +350,11 @@ object ExcelWorkbookCodec {
         header.addAll(listOf("Exams Taken", "Average %", "Remarks"))
         matrixRows.add(header)
 
-        val resultByExamAndLearner = results
-            .filter { it.learnerId != null }
-            .associateBy { it.examId to it.learnerId!! }
+        val resultByExamAndLearner = ScoringEngine.resolveLearnerScanMap(
+            learners = learners,
+            exams = exams,
+            results = results
+        )
 
         learners.sortedBy { it.fullName.lowercase(Locale.US) }.forEachIndexed { idx, learner ->
             val row = mutableListOf(

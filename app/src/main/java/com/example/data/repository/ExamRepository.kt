@@ -605,16 +605,39 @@ class ExamRepository(
         val now = System.currentTimeMillis()
 
         return db.withTransaction {
-            val resolvedLearnerId = sheet?.learnerId ?: sheet?.learnerNameSnapshot?.let { snap ->
-                learnerDao.getAllLearnersOnce().firstOrNull {
-                    it.gradeLevelCode == exam.gradeLevelCode &&
-                        it.fullName.equals(snap.trim(), ignoreCase = true)
-                }?.id
+            val allLearners = learnerDao.getAllLearnersOnce()
+            val resolvedLearner = ScoringEngine.resolveSingleLearnerForScan(
+                exam = exam,
+                sheet = sheet,
+                sheetCode = sheetCode,
+                allLearners = allLearners
+            )
+            val resolvedLearnerId = resolvedLearner?.id ?: sheet?.learnerId
+            val resolvedName = resolvedLearner?.fullName?.trim()
+                ?: sheet?.learnerNameSnapshot?.takeIf { !it.startsWith("Learner #", ignoreCase = true) }
+                ?: sheet?.learnerNameSnapshot
+                ?: "Learner ($sheetCode)"
+            val resolvedGradeSection = when {
+                resolvedLearner != null -> buildString {
+                    append(GradeLevel.fromCode(resolvedLearner.gradeLevelCode).displayName)
+                    if (resolvedLearner.section.isNotBlank()) append(" - ${resolvedLearner.section.trim()}")
+                }
+                sheet != null -> sheet.gradeSectionSnapshot
+                else -> buildString {
+                    append(GradeLevel.fromCode(exam.gradeLevelCode).displayName)
+                    if (exam.section.isNotBlank()) append(" - ${exam.section.trim()}")
+                }
             }
-            val resolvedName = sheet?.learnerNameSnapshot ?: "Learner ($sheetCode)"
-            val resolvedGradeSection = sheet?.gradeSectionSnapshot ?: buildString {
-                append(GradeLevel.fromCode(exam.gradeLevelCode).displayName)
-                if (exam.section.isNotBlank()) append(" - ${exam.section}")
+            if (sheet != null && resolvedLearner != null &&
+                (sheet.learnerId != resolvedLearner.id || sheet.learnerNameSnapshot != resolvedName)
+            ) {
+                sheetDao.upsertSheet(
+                    sheet.copy(
+                        learnerId = resolvedLearner.id,
+                        learnerNameSnapshot = resolvedName,
+                        gradeSectionSnapshot = resolvedGradeSection
+                    )
+                )
             }
 
             val previous = scanDao.getResultBySheetCode(exam.id, sheetCode)
