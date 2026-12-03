@@ -270,6 +270,13 @@ object ScoringEngine {
                 }
                 if (byNumberId != null) return byNumberId
                 candidatePool.getOrNull(seqNum - 1)?.let { return it }
+            } else {
+                val formattedSeq = String.format(Locale.US, "%03d", seqNum)
+                val exactIdMatches = gradeLearners.filter {
+                    val nid = it.learnerNumberId.trim()
+                    nid.equals(formattedSeq, ignoreCase = true) || nid == seqNum.toString()
+                }
+                if (exactIdMatches.size == 1) return exactIdMatches.first()
             }
         }
         return null

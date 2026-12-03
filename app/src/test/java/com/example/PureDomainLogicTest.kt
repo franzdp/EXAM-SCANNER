@@ -297,4 +297,79 @@ class PureDomainLogicTest {
         )
         assertEquals(101L, singleMatched?.id)
     }
+
+    @Test
+    fun `resolveExamForQr and detectExamMismatch support recreated exams with different database ids`() {
+        val mathGrade6Exam = ExamEntity(
+            id = 1L,
+            examUuid = "uuid-mat6",
+            schoolName = "BAGACAY ELEMENTARY SCHOOL",
+            teacherName = "Teacher M",
+            subjectName = "Mathematics",
+            subjectCode = "MAT",
+            gradeLevelCode = "6",
+            section = "Bonifacio",
+            termLabel = "Term 2",
+            examTypeCode = "TE",
+            mcqCount = 30,
+            mcqChoicesCount = 4,
+            tfCount = 10,
+            totalItems = 40,
+            examDateMillis = 1_700_000_000_000L
+        )
+        val englishGrade6Exam = mathGrade6Exam.copy(
+            id = 2L,
+            examUuid = "uuid-eng6",
+            subjectName = "English",
+            subjectCode = "ENG"
+        )
+
+        // Sheet was generated earlier or on another device when examId was 9L (not present on this device)
+        val scannedMathQr = SheetCodeGenerator.ParsedQrPayload(examId = 9L, sheetCode = "MAT6_T2TE_024")
+        val autoDetected = SheetCodeGenerator.resolveExamForQr(
+            qrPayload = scannedMathQr,
+            exams = listOf(mathGrade6Exam, englishGrade6Exam)
+        )
+        assertEquals(1L, autoDetected?.id)
+        assertNull(
+            SheetCodeGenerator.detectExamMismatch(
+                expectedExam = mathGrade6Exam,
+                qrPayload = scannedMathQr,
+                detectedExam = autoDetected
+            )
+        )
+
+        // Even if examId=2L happens to belong to English locally, MAT6_T2TE_024 still resolves to Math!
+        val crossIdMathQr = SheetCodeGenerator.ParsedQrPayload(examId = 2L, sheetCode = "MAT6_T2TE_024")
+        val resolvedCrossId = SheetCodeGenerator.resolveExamForQr(
+            qrPayload = crossIdMathQr,
+            exams = listOf(mathGrade6Exam, englishGrade6Exam),
+            preferredExam = mathGrade6Exam
+        )
+        assertEquals(1L, resolvedCrossId?.id)
+        assertNull(
+            SheetCodeGenerator.detectExamMismatch(
+                expectedExam = mathGrade6Exam,
+                qrPayload = crossIdMathQr,
+                detectedExam = resolvedCrossId
+            )
+        )
+
+        // Genuine wrong paper (ENG6_T2TE_001 scanned while Mathematics selected) MUST still trigger mismatch warning
+        val wrongEnglishQr = SheetCodeGenerator.ParsedQrPayload(examId = 9L, sheetCode = "ENG6_T2TE_001")
+        val detectedWrongExam = SheetCodeGenerator.resolveExamForQr(
+            qrPayload = wrongEnglishQr,
+            exams = listOf(mathGrade6Exam, englishGrade6Exam),
+            preferredExam = mathGrade6Exam
+        )
+        assertEquals(2L, detectedWrongExam?.id)
+        val mismatch = SheetCodeGenerator.detectExamMismatch(
+            expectedExam = mathGrade6Exam,
+            qrPayload = wrongEnglishQr,
+            detectedExam = detectedWrongExam
+        )
+        assertNotNull(mismatch)
+        assertTrue(mismatch!!.reason.contains("Mathematics"))
+        assertTrue(mismatch.reason.contains("English"))
+    }
 }

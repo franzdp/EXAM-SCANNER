@@ -142,6 +142,7 @@ private data class PendingVerificationSession(
     val exam: ExamEntity,
     val sheetCode: String,
     val matchedSheet: AnswerSheetEntity?,
+    val resolvedLearnerName: String? = null,
     val isAnswerKeySheet: Boolean,
     val hasAnswerKey: Boolean,
     val mismatchWarning: SheetCodeGenerator.ExamMismatchWarning?,
@@ -171,6 +172,8 @@ fun OmrScannerScreen(
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val exams by viewModel.exams.collectAsStateWithLifecycle()
+    val allSheets by viewModel.allSheets.collectAsStateWithLifecycle()
+    val learners by viewModel.learners.collectAsStateWithLifecycle()
 
     var scanMode by remember {
         mutableStateOf(
@@ -248,12 +251,23 @@ fun OmrScannerScreen(
         isProcessingCapture = true
         scanError = null
         val examLookupMap = exams.associateBy { it.id }
+        val currentPreferredExam = selectedExam
+        val qrResolver: (SheetCodeGenerator.ParsedQrPayload) -> ExamEntity? = { payload ->
+            SheetCodeGenerator.resolveExamForQr(
+                qrPayload = payload,
+                exams = exams,
+                preferredExam = currentPreferredExam,
+                allSheets = allSheets,
+                learners = learners
+            )
+        }
         val output = withContext(Dispatchers.Default) {
             OmrScannerEngine.processSheetBitmap(
                 sourceBitmap = bitmap,
-                knownExam = selectedExam,
+                knownExam = currentPreferredExam,
                 examLookup = { id -> examLookupMap[id] },
-                sensitivity = settings.scanSensitivity
+                sensitivity = settings.scanSensitivity,
+                qrExamResolver = qrResolver
             )
         }
         if (!output.success) {
@@ -262,25 +276,25 @@ fun OmrScannerScreen(
             return
         }
 
-        val qrMatchedExam = output.qrPayload?.let { examLookupMap[it.examId] }
-        if (selectedExam == null && output.qrPayload == null) {
+        val qrMatchedExam = output.qrPayload?.let(qrResolver)
+        if (currentPreferredExam == null && output.qrPayload == null) {
             scanError = "Could not read the sheet QR code to auto-identify the examination. Keep the top-right QR code visible or tap the top bar to select an exam."
             isProcessingCapture = false
             return
         }
-        if (selectedExam == null && output.qrPayload != null && qrMatchedExam == null) {
-            scanError = "Scanned sheet belongs to Examination #${output.qrPayload.examId}, which was not found on this device."
+        if (currentPreferredExam == null && output.qrPayload != null && qrMatchedExam == null) {
+            scanError = "Scanned sheet (${output.qrPayload.sheetCode}, Examination #${output.qrPayload.examId}) does not match any examination on this device."
             isProcessingCapture = false
             return
         }
 
         val mismatchWarning = SheetCodeGenerator.detectExamMismatch(
-            expectedExam = selectedExam,
+            expectedExam = currentPreferredExam,
             qrPayload = output.qrPayload,
             detectedExam = qrMatchedExam
         )
 
-        val resolvedExam = qrMatchedExam ?: selectedExam
+        val resolvedExam = qrMatchedExam ?: currentPreferredExam
         if (resolvedExam == null) {
             scanError = "Could not determine which examination this sheet belongs to."
             isProcessingCapture = false
@@ -305,6 +319,16 @@ fun OmrScannerScreen(
         }
 
         val matchedSheet = viewModel.repository.getSheetByCode(resolvedExam.id, sheetCode)
+        val resolvedLearner = if (!isKeySheet) {
+            ScoringEngine.resolveSingleLearnerForScan(
+                exam = resolvedExam,
+                sheet = matchedSheet,
+                sheetCode = sheetCode,
+                allLearners = learners
+            )
+        } else null
+        val resolvedLearnerName = resolvedLearner?.fullName
+            ?: matchedSheet?.learnerNameSnapshot?.takeUnless { it.isBlank() }
         val existingDuplicate = if (!isKeySheet) {
             viewModel.repository.getExistingScanResult(resolvedExam.id, sheetCode)
         } else null
@@ -320,6 +344,7 @@ fun OmrScannerScreen(
             exam = resolvedExam,
             sheetCode = sheetCode,
             matchedSheet = matchedSheet,
+            resolvedLearnerName = resolvedLearnerName,
             isAnswerKeySheet = isKeySheet,
             hasAnswerKey = hasAnswerKey,
             mismatchWarning = mismatchWarning,
@@ -451,7 +476,7 @@ fun OmrScannerScreen(
                                             0,
                                             BatchScannedItem(
                                                 sheetCode = session.sheetCode,
-                                                learnerName = session.matchedSheet?.learnerNameSnapshot ?: session.sheetCode,
+                                                learnerName = session.resolvedLearnerName ?: session.sheetCode,
                                                 scoreText = scoreTxt
                                             )
                                         )
@@ -703,12 +728,20 @@ fun OmrScannerScreen(
                 }
 
                 // Live wrong-paper check in preview HUD
-                val liveExamLookup = remember(exams) { exams.associateBy { it.id } }
-                val liveMismatch = remember(liveStatus.qrPayload, selectedExam, liveExamLookup) {
+                val liveDetectedExam = remember(liveStatus.qrPayload, selectedExam, exams, allSheets, learners) {
+                    SheetCodeGenerator.resolveExamForQr(
+                        qrPayload = liveStatus.qrPayload,
+                        exams = exams,
+                        preferredExam = selectedExam,
+                        allSheets = allSheets,
+                        learners = learners
+                    )
+                }
+                val liveMismatch = remember(liveStatus.qrPayload, selectedExam, liveDetectedExam) {
                     SheetCodeGenerator.detectExamMismatch(
                         expectedExam = selectedExam,
                         qrPayload = liveStatus.qrPayload,
-                        detectedExam = liveStatus.qrPayload?.let { liveExamLookup[it.examId] }
+                        detectedExam = liveDetectedExam
                     )
                 }
 
@@ -813,7 +846,6 @@ fun OmrScannerScreen(
                     }
 
                     // Live alignment & QR status pill
-                    val liveDetectedExam = liveStatus.qrPayload?.let { liveExamLookup[it.examId] }
                     Surface(
                         color = when {
                             liveMismatch != null -> Color(0xFFB91C1C).copy(alpha = 0.92f)
@@ -1282,7 +1314,7 @@ private fun VerificationReviewPanel(
                 ) {
                     Text(
                         text = if (session.isAnswerKeySheet) "OFFICIAL ANSWER KEY (AS_KEY)"
-                        else session.matchedSheet?.learnerNameSnapshot ?: "Sheet ${session.sheetCode}",
+                        else session.resolvedLearnerName ?: "Sheet ${session.sheetCode}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )

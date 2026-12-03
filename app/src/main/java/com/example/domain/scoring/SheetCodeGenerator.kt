@@ -1,6 +1,8 @@
 package com.example.domain.scoring
 
+import com.example.data.local.AnswerSheetEntity
 import com.example.data.local.ExamEntity
+import com.example.data.local.LearnerEntity
 import com.example.data.model.ExamType
 import com.example.data.model.GradeLevel
 import com.example.data.model.SubjectConfig
@@ -67,6 +69,14 @@ object SheetCodeGenerator {
         return "${cleanSub}${gradePart}_${termPart}${typePart}_${numberPart}"
     }
 
+    fun examSheetPrefix(exam: ExamEntity): String = generateLearnerSheetCode(
+        subjectCode = exam.subjectCode,
+        gradeLevel = GradeLevel.fromCode(exam.gradeLevelCode),
+        termLabel = exam.termLabel,
+        examType = ExamType.fromCode(exam.examTypeCode),
+        learnerSequenceNumber = 1
+    ).substringBeforeLast("_")
+
     fun buildQrPayload(examId: Long, sheetCode: String): String =
         "BES|v1|$examId|$sheetCode"
 
@@ -82,6 +92,80 @@ object SheetCodeGenerator {
         val code = parts[3].trim()
         if (code.isEmpty()) return null
         return ParsedQrPayload(examId = examId, sheetCode = code)
+    }
+
+    /**
+     * Resolves a scanned QR payload to an ExamEntity on this device.
+     * Matches by database ID when valid for the scanned sheet code prefix, and falls back
+     * to matching the sheet code prefix (e.g. MAT6_T2TE) when an identical exam was
+     * recreated or printed on another device with a different database examId.
+     */
+    fun resolveExamForQr(
+        qrPayload: ParsedQrPayload?,
+        exams: List<ExamEntity>,
+        preferredExam: ExamEntity? = null,
+        allSheets: List<AnswerSheetEntity> = emptyList(),
+        learners: List<LearnerEntity> = emptyList()
+    ): ExamEntity? {
+        if (qrPayload == null || exams.isEmpty()) return null
+        val cleanCode = qrPayload.sheetCode.trim()
+        val isKey = cleanCode.equals(ANSWER_KEY_CODE, ignoreCase = true)
+        val scannedPrefix = cleanCode.substringBeforeLast("_", "")
+
+        val byId = exams.firstOrNull { it.id == qrPayload.examId }
+        if (byId != null) {
+            if (isKey || scannedPrefix.isBlank() || examSheetPrefix(byId).equals(scannedPrefix, ignoreCase = true)) {
+                return byId
+            }
+        }
+
+        if (!isKey && scannedPrefix.isNotBlank()) {
+            val prefixMatches = exams.filter { examSheetPrefix(it).equals(scannedPrefix, ignoreCase = true) }
+            if (prefixMatches.isNotEmpty()) {
+                if (preferredExam != null && prefixMatches.any { it.id == preferredExam.id }) {
+                    return preferredExam
+                }
+                if (prefixMatches.size == 1) {
+                    return prefixMatches.first()
+                }
+                allSheets.firstOrNull { s ->
+                    s.sheetCode.equals(cleanCode, ignoreCase = true) && prefixMatches.any { it.id == s.examId }
+                }?.let { sheet ->
+                    prefixMatches.firstOrNull { it.id == sheet.examId }?.let { return it }
+                }
+
+                val seqNum = cleanCode.substringAfterLast("_", "").toIntOrNull()?.takeIf { it > 0 }
+                if (seqNum != null && learners.isNotEmpty()) {
+                    val seqFormatted = String.format(Locale.US, "%03d", seqNum)
+                    val learnerIdMatch = prefixMatches.firstOrNull { ex ->
+                        val sec = ex.section.trim()
+                        learners.any { l ->
+                            l.gradeLevelCode == ex.gradeLevelCode &&
+                                (sec.isBlank() || l.section.trim().equals(sec, ignoreCase = true)) &&
+                                (l.learnerNumberId.trim().equals(seqFormatted, ignoreCase = true) ||
+                                    l.learnerNumberId.trim() == seqNum.toString())
+                        }
+                    }
+                    if (learnerIdMatch != null) return learnerIdMatch
+
+                    val sizeMatch = prefixMatches.firstOrNull { ex ->
+                        val sec = ex.section.trim()
+                        learners.count { l ->
+                            l.gradeLevelCode == ex.gradeLevelCode &&
+                                (sec.isBlank() || l.section.trim().equals(sec, ignoreCase = true))
+                        } >= seqNum
+                    }
+                    if (sizeMatch != null) return sizeMatch
+                }
+                return prefixMatches.first()
+            }
+        }
+
+        if (isKey && byId == null) {
+            return null
+        }
+
+        return byId
     }
 
     fun detectExamMismatch(
@@ -104,20 +188,16 @@ object SheetCodeGenerator {
             )
         }
 
-        val expectedPrefix = generateLearnerSheetCode(
-            subjectCode = expectedExam.subjectCode,
-            gradeLevel = GradeLevel.fromCode(expectedExam.gradeLevelCode),
-            termLabel = expectedExam.termLabel,
-            examType = ExamType.fromCode(expectedExam.examTypeCode),
-            learnerSequenceNumber = 1
-        ).substringBeforeLast("_")
-
-        val scannedPrefix = qrPayload.sheetCode.substringBeforeLast("_", "")
+        val expectedPrefix = examSheetPrefix(expectedExam)
+        val scannedPrefix = qrPayload.sheetCode.trim().substringBeforeLast("_", "")
+        val prefixMatches = !isKey &&
+            scannedPrefix.isNotBlank() &&
+            scannedPrefix.equals(expectedPrefix, ignoreCase = true)
         val prefixMismatch = !isKey &&
             scannedPrefix.isNotBlank() &&
-            !scannedPrefix.equals(expectedPrefix, ignoreCase = true)
+            !prefixMatches
 
-        if (qrPayload.examId != expectedExam.id || prefixMismatch) {
+        if (prefixMismatch || (qrPayload.examId != expectedExam.id && !prefixMatches)) {
             val expectedGrade = GradeLevel.fromCode(expectedExam.gradeLevelCode).displayName
             return ExamMismatchWarning(
                 expectedExam = expectedExam,

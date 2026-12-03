@@ -99,7 +99,8 @@ object OmrScannerEngine {
         sourceBitmap: Bitmap,
         knownExam: ExamEntity?,
         examLookup: ((Long) -> ExamEntity?)?,
-        sensitivity: ScanSensitivity
+        sensitivity: ScanSensitivity,
+        qrExamResolver: ((SheetCodeGenerator.ParsedQrPayload) -> ExamEntity?)? = null
     ): OmrScanOutput {
         var workingBitmap = sourceBitmap
         var rotatedCreated = false
@@ -186,6 +187,7 @@ object OmrScannerEngine {
         }
 
         val resolvedExam = when {
+            qrOutput != null && qrExamResolver != null -> qrExamResolver(qrOutput.payload) ?: knownExam
             qrOutput != null && examLookup != null -> examLookup(qrOutput.payload.examId) ?: knownExam
             else -> knownExam
         }
@@ -203,7 +205,7 @@ object OmrScannerEngine {
                 errorMessage = if (qrOutput == null) {
                     "Could not detect the sheet QR code. Ensure good lighting and align the A4 sheet inside the guide."
                 } else {
-                    "Examination #${qrOutput.payload.examId} was not found in this device's database."
+                    "Examination #${qrOutput.payload.examId} (${qrOutput.payload.sheetCode}) was not found in this device's database."
                 }
             )
         }
