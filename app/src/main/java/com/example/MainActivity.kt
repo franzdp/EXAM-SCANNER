@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -135,8 +136,11 @@ class MainActivity : ComponentActivity() {
                             resultId = route.resultId,
                             onBack = { navController.popBackStack() },
                             onScanAnother = { examId ->
+                                val prevIsScanner = navController.previousBackStackEntry?.destination?.hasRoute<ScannerRoute>() == true
                                 navController.popBackStack()
-                                navController.navigate(ScannerRoute(examId = examId))
+                                if (!prevIsScanner) {
+                                    navController.navigate(ScannerRoute(examId = examId))
+                                }
                             }
                         )
                     }

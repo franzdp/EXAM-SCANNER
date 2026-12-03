@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.util.Size as AndroidSize
+import android.view.Surface
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -135,6 +136,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 private data class PendingVerificationSession(
     val exam: ExamEntity,
@@ -179,10 +181,8 @@ fun OmrScannerScreen(
     var showModeExamDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(exams, initialExamId) {
-        if (selectedExam == null && exams.isNotEmpty()) {
-            selectedExam = if (initialExamId > 0) {
-                exams.firstOrNull { it.id == initialExamId } ?: exams.first()
-            } else exams.first()
+        if (initialExamId > 0L && selectedExam == null && exams.isNotEmpty()) {
+            selectedExam = exams.firstOrNull { it.id == initialExamId }
         }
     }
 
@@ -263,6 +263,17 @@ fun OmrScannerScreen(
         }
 
         val qrMatchedExam = output.qrPayload?.let { examLookupMap[it.examId] }
+        if (selectedExam == null && output.qrPayload == null) {
+            scanError = "Could not read the sheet QR code to auto-identify the examination. Keep the top-right QR code visible or tap the top bar to select an exam."
+            isProcessingCapture = false
+            return
+        }
+        if (selectedExam == null && output.qrPayload != null && qrMatchedExam == null) {
+            scanError = "Scanned sheet belongs to Examination #${output.qrPayload.examId}, which was not found on this device."
+            isProcessingCapture = false
+            return
+        }
+
         val mismatchWarning = SheetCodeGenerator.detectExamMismatch(
             expectedExam = selectedExam,
             qrPayload = output.qrPayload,
@@ -489,18 +500,22 @@ fun OmrScannerScreen(
                                 )
                                 .build()
 
+                            val targetRotation = previewView.display?.rotation ?: Surface.ROTATION_0
                             val preview = Preview.Builder()
                                 .setResolutionSelector(res4x3Selector)
+                                .setTargetRotation(targetRotation)
                                 .build().also {
                                     it.surfaceProvider = previewView.surfaceProvider
                                 }
                             val capture = ImageCapture.Builder()
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                 .setResolutionSelector(res4x3Selector)
+                                .setTargetRotation(targetRotation)
                                 .build()
                             val analysis = ImageAnalysis.Builder()
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .setResolutionSelector(analysisResSelector)
+                                .setTargetRotation(targetRotation)
                                 .build()
 
                             analysis.setAnalyzer(analysisExecutor) { proxy ->
@@ -510,13 +525,15 @@ fun OmrScannerScreen(
                                         lastAnalyzedMs.longValue = now
                                         val bmp = proxy.toBitmap()
                                         val rotated = rotateBitmapIfNeeded(bmp, proxy.imageInfo.rotationDegrees)
-                                        val status = OmrScannerEngine.inspectLiveFrame(rotated)
-                                        if (rotated !== bmp) {
-                                            bmp.recycle()
-                                            rotated.recycle()
-                                        } else {
-                                            bmp.recycle()
-                                        }
+                                        if (rotated !== bmp) bmp.recycle()
+                                        val framed = cropToVisibleViewport(
+                                            bitmap = rotated,
+                                            viewWidth = previewView.width,
+                                            viewHeight = previewView.height
+                                        )
+                                        if (framed !== rotated) rotated.recycle()
+                                        val status = OmrScannerEngine.inspectLiveFrame(framed)
+                                        framed.recycle()
                                         liveStatus = status
                                     }
                                 } finally {
@@ -741,7 +758,7 @@ fun OmrScannerScreen(
                                     Text(
                                         text = selectedExam?.let {
                                             "${it.subjectName} • ${GradeLevel.fromCode(it.gradeLevelCode).displayName}"
-                                        } ?: "Select Examination",
+                                        } ?: "Auto-Detect Exam (All Tests)",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
@@ -749,7 +766,7 @@ fun OmrScannerScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${scanMode.displayName} • Tap to change",
+                                        text = "${scanMode.displayName} • ${if (selectedExam == null) "Identifies test via QR" else "Tap to change"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.78f),
                                         maxLines = 1
@@ -795,6 +812,7 @@ fun OmrScannerScreen(
                     }
 
                     // Live alignment & QR status pill
+                    val liveDetectedExam = liveStatus.qrPayload?.let { liveExamLookup[it.examId] }
                     Surface(
                         color = when {
                             liveMismatch != null -> Color(0xFFB91C1C).copy(alpha = 0.92f)
@@ -805,10 +823,13 @@ fun OmrScannerScreen(
                         shape = RoundedCornerShape(20.dp)
                     ) {
                         Text(
-                            text = if (liveMismatch != null) {
-                                "WRONG PAPER: ${liveMismatch.detectedExam?.subjectName ?: liveMismatch.scannedSheetCode} detected!"
-                            } else {
-                                "A4 Portrait • ${liveStatus.cornersFoundCount}/4 Corners • ${liveStatus.guidanceMessage}"
+                            text = when {
+                                liveMismatch != null ->
+                                    "WRONG PAPER: ${liveMismatch.detectedExam?.subjectName ?: liveMismatch.scannedSheetCode} detected!"
+                                selectedExam == null && liveDetectedExam != null && liveStatus.qrPayload != null ->
+                                    "Detected: ${liveDetectedExam.subjectName} (${GradeLevel.fromCode(liveDetectedExam.gradeLevelCode).displayName}) • ${liveStatus.cornersFoundCount}/4 Corners"
+                                else ->
+                                    "A4 Portrait • ${liveStatus.cornersFoundCount}/4 Corners • ${liveStatus.guidanceMessage}"
                             },
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
@@ -930,12 +951,17 @@ fun OmrScannerScreen(
                                             val rotDeg = image.imageInfo.rotationDegrees
                                             val rawBmp = image.toBitmap()
                                             image.close()
+                                            val pvW = previewViewRef?.width ?: 0
+                                            val pvH = previewViewRef?.height ?: 0
                                             scope.launch {
-                                                val rotBmp = withContext(Dispatchers.Default) {
-                                                    rotateBitmapIfNeeded(rawBmp, rotDeg)
+                                                val preparedBmp = withContext(Dispatchers.Default) {
+                                                    val rotBmp = rotateBitmapIfNeeded(rawBmp, rotDeg)
+                                                    if (rotBmp !== rawBmp) rawBmp.recycle()
+                                                    val cropped = cropToVisibleViewport(rotBmp, pvW, pvH)
+                                                    if (cropped !== rotBmp) rotBmp.recycle()
+                                                    cropped
                                                 }
-                                                if (rotBmp !== rawBmp) rawBmp.recycle()
-                                                handleScannedBitmap(rotBmp)
+                                                handleScannedBitmap(preparedBmp)
                                             }
                                         }
 
@@ -1062,14 +1088,41 @@ fun OmrScannerScreen(
                         }
                     }
                     Text(
-                        "Active Examination (auto-detected if QR matches)",
+                        "Examination Target",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
                     LazyColumn(
-                        modifier = Modifier.height(220.dp),
+                        modifier = Modifier.height(230.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        item(key = -1L) {
+                            val isAuto = selectedExam == null
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedExam = null
+                                        showModeExamDialog = false
+                                    },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isAuto) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isAuto) SchoolGreen else MaterialTheme.colorScheme.outline
+                                )
+                            ) {
+                                Text(
+                                    text = "Auto-Detect Exam via Sheet QR (All Tests)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isAuto) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (isAuto) SchoolGreen else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
                         itemsIndexed(exams, key = { _, ex -> ex.id }) { _, ex ->
                             val isSelected = selectedExam?.id == ex.id
                             Card(
@@ -1495,4 +1548,29 @@ private fun rotateBitmapIfNeeded(bitmap: Bitmap, rotationDegrees: Int): Bitmap {
     if (rotationDegrees == 0) return bitmap
     val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+}
+
+/**
+ * Matches the camera frame to PreviewView's FILL_CENTER visible framing (with a 12% margin)
+ * so off-screen desk clutter cannot distract corner detection or skew perspective.
+ */
+private fun cropToVisibleViewport(bitmap: Bitmap, viewWidth: Int, viewHeight: Int): Bitmap {
+    if (viewWidth <= 0 || viewHeight <= 0 || bitmap.width <= 0 || bitmap.height <= 0) return bitmap
+    val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
+    val bmpAspect = bitmap.width.toFloat() / bitmap.height.toFloat()
+    if (kotlin.math.abs(bmpAspect - viewAspect) < 0.04f) return bitmap
+
+    return if (bmpAspect > viewAspect) {
+        val targetAspect = (viewAspect * 1.12f).coerceAtMost(bmpAspect)
+        val cropW = (bitmap.height * targetAspect).roundToInt().coerceIn(1, bitmap.width)
+        val left = ((bitmap.width - cropW) / 2).coerceAtLeast(0)
+        if (cropW >= bitmap.width - 8) bitmap
+        else Bitmap.createBitmap(bitmap, left, 0, cropW, bitmap.height)
+    } else {
+        val targetAspect = (viewAspect / 1.12f).coerceAtLeast(bmpAspect)
+        val cropH = (bitmap.width / targetAspect).roundToInt().coerceIn(1, bitmap.height)
+        val top = ((bitmap.height - cropH) / 2).coerceAtLeast(0)
+        if (cropH >= bitmap.height - 8) bitmap
+        else Bitmap.createBitmap(bitmap, 0, top, bitmap.width, cropH)
+    }
 }

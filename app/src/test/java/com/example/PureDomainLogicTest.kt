@@ -124,6 +124,13 @@ class PureDomainLogicTest {
                 detectedExam = scienceExam
             )
         )
+        assertNull(
+            SheetCodeGenerator.detectExamMismatch(
+                expectedExam = null,
+                qrPayload = SheetCodeGenerator.ParsedQrPayload(examId = 2L, sheetCode = "ENG5_T1ST2_001"),
+                detectedExam = englishExam
+            )
+        )
     }
 
     @Test
