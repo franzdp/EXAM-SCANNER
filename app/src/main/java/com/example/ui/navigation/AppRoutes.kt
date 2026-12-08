@@ -19,7 +19,11 @@ data class SheetGeneratorRoute(
 data class AnswerKeyRoute(val examId: Long = -1L)
 
 @Serializable
-data class ScannerRoute(val examId: Long = -1L, val initialMode: String = "INDIVIDUAL")
+data class ScannerRoute(
+    val examId: Long = -1L,
+    val initialMode: String = "INDIVIDUAL",
+    val rescanSheetCode: String = ""
+)
 
 @Serializable
 data class ScoreResultRoute(val resultId: Long)

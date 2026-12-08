@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,13 +72,13 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.RecordsSubTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClassRecordsScreen(
     viewModel: MainViewModel,
@@ -85,6 +86,52 @@ fun ClassRecordsScreen(
     initialSection: String = "",
     initialExamId: Long = -1L,
     onBack: () -> Unit,
+    onOpenResult: (Long) -> Unit,
+    onOpenLearners: () -> Unit,
+    onOpenExaminations: () -> Unit
+) {
+    val activeSubTab by viewModel.recordsSubTab.collectAsStateWithLifecycle()
+
+    Scaffold(
+        topBar = {
+            SchoolTopBar(
+                title = "Class Records",
+                subtitle = "Gradebooks & subject scores",
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            ClassRecordsPane(
+                viewModel = viewModel,
+                activeSubTab = activeSubTab,
+                onSelectSubTab = { viewModel.selectRecordsSubTab(it) },
+                initialGradeCode = initialGradeCode,
+                initialSection = initialSection,
+                initialExamId = initialExamId,
+                onOpenResult = onOpenResult,
+                onOpenLearners = onOpenLearners,
+                onOpenExaminations = onOpenExaminations
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ClassRecordsPane(
+    viewModel: MainViewModel,
+    activeSubTab: RecordsSubTab,
+    onSelectSubTab: (RecordsSubTab) -> Unit,
+    initialGradeCode: String = "",
+    initialSection: String = "",
+    initialExamId: Long = -1L,
     onOpenResult: (Long) -> Unit,
     onOpenLearners: () -> Unit,
     onOpenExaminations: () -> Unit
@@ -108,6 +155,14 @@ fun ClassRecordsScreen(
     var selectedExamFilterId by remember { mutableStateOf(initialExamId.takeIf { it > 0L }) }
     var subjectViewMode by remember { mutableStateOf("SEPARATE") }
     var initializedFromArgs by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeSubTab) {
+        when (activeSubTab) {
+            RecordsSubTab.BY_SUBJECT -> if (subjectViewMode == "COMBINED") subjectViewMode = "SEPARATE"
+            RecordsSubTab.COMBINED -> subjectViewMode = "COMBINED"
+            RecordsSubTab.EXPORT -> Unit
+        }
+    }
 
     LaunchedEffect(initialGradeCode, initialSection, initialExamId, classGroups) {
         if (!initializedFromArgs) {
@@ -280,29 +335,17 @@ fun ClassRecordsScreen(
         return rows
     }
 
-    Scaffold(
-        topBar = {
-            SchoolTopBar(
-                title = "Class Records",
-                subtitle = "${selectedGrade.displayName}${if (selectedSection != "All") " • Sec. $selectedSection" else " • All Sections"}",
-                onBack = onBack
-            )
-        }
-    ) { innerPadding ->
-        Box(
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter
+                .widthIn(max = 860.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 860.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 // Class & Subject Filters Card
                 item {
                     Card(
@@ -377,6 +420,7 @@ fun ClassRecordsScreen(
                                         onClick = {
                                             subjectViewMode = "SEPARATE"
                                             selectedExamFilterId = null
+                                            onSelectSubTab(RecordsSubTab.BY_SUBJECT)
                                         },
                                         label = { Text("Separate by Subject") },
                                         modifier = Modifier.testTag("class_record_separate_subjects_chip")
@@ -386,6 +430,7 @@ fun ClassRecordsScreen(
                                         onClick = {
                                             subjectViewMode = "COMBINED"
                                             selectedExamFilterId = null
+                                            onSelectSubTab(RecordsSubTab.COMBINED)
                                         },
                                         label = { Text("Combined Matrix") },
                                         modifier = Modifier.testTag("class_record_combined_subjects_chip")
@@ -544,11 +589,13 @@ fun ClassRecordsScreen(
                     }
                 }
 
-                val showSeparateBySubject = subjectGroups.size >= 2 &&
+                val showSeparateBySubject = activeSubTab != RecordsSubTab.EXPORT &&
+                    subjectGroups.size >= 2 &&
                     subjectViewMode == "SEPARATE" &&
                     selectedExamFilterId == null &&
                     classLearners.isNotEmpty()
 
+                if (activeSubTab != RecordsSubTab.EXPORT) {
                 // Learner Class Record Rows
                 item {
                     SectionHeader(
@@ -701,10 +748,10 @@ fun ClassRecordsScreen(
                         }
                     }
                 }
+                } // end activeSubTab != RecordsSubTab.EXPORT
             }
         }
     }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

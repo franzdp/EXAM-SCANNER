@@ -2,13 +2,17 @@ package com.example.domain.export
 
 import android.content.Context
 import android.util.Xml
+import com.example.data.local.AnswerKeyEntity
+import com.example.data.local.AnswerSheetEntity
 import com.example.data.local.ExamEntity
 import com.example.data.local.LearnerEntity
 import com.example.data.local.ScanResultEntity
+import com.example.data.model.AppSettings
 import com.example.data.model.ClassAnalyticsSummary
 import com.example.data.model.ClassSectionConfig
 import com.example.data.model.ExamType
 import com.example.data.model.GradeLevel
+import com.example.data.model.SubjectConfig
 import com.example.domain.scoring.ScoringEngine
 import com.example.domain.scoring.SheetCodeGenerator
 import org.xmlpull.v1.XmlPullParser
@@ -279,19 +283,185 @@ object ExcelWorkbookCodec {
     fun exportAllRecordsXlsx(
         context: Context,
         exams: List<ExamEntity>,
-        allResults: List<ScanResultEntity>
+        allResults: List<ScanResultEntity>,
+        settings: AppSettings = AppSettings(),
+        learners: List<LearnerEntity> = emptyList(),
+        answerKeys: List<AnswerKeyEntity> = emptyList(),
+        allSheets: List<AnswerSheetEntity> = emptyList()
     ): File {
         val dir = File(context.filesDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val outFile = File(dir, "Bagacay_All_Exam_Records_$stamp.xlsx")
+        val outFile = File(dir, "Bagacay_Complete_Backup_$stamp.xlsx")
         val examById = exams.associateBy { it.id }
-
-        val rows = mutableListOf<List<String>>()
-        rows.add(listOf("Exam ID", "School", "Teacher", "Subject", "Grade", "Term", "Exam Type", "Sheet Code", "Learner Name", "Grade & Section", "Correct", "Total", "Percentage", "Scanned At"))
+        val keyByExamId = answerKeys.associateBy { it.examId }
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+
+        val allTeachers = (
+            listOf(settings.defaultTeacherName.trim()) +
+                exams.map { it.teacherName.trim() }
+            )
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.US) }
+            .sorted()
+
+        val allSections = (
+            settings.classSections +
+                learners.filter { it.section.isNotBlank() }.map {
+                    ClassSectionConfig(it.gradeLevelCode, it.section.trim())
+                } +
+                exams.filter { it.section.isNotBlank() }.map {
+                    ClassSectionConfig(it.gradeLevelCode, it.section.trim())
+                }
+            )
+            .distinctBy { "${it.gradeLevelCode}|${it.sectionName.trim().lowercase(Locale.US)}" }
+            .sortedWith(
+                compareBy<ClassSectionConfig> { GradeLevel.fromCode(it.gradeLevelCode).sortOrder }
+                    .thenBy { it.sectionName.lowercase(Locale.US) }
+            )
+
+        val allSubjects = (
+            settings.customSubjects +
+                exams.filter { it.subjectName.isNotBlank() }.map {
+                    SubjectConfig(it.subjectName.trim(), it.subjectCode.trim().uppercase(Locale.US))
+                }
+            )
+            .distinctBy { it.name.trim().lowercase(Locale.US) }
+
+        // 1. School & Summary
+        val summaryRows = mutableListOf<List<String>>()
+        summaryRows.add(listOf("BAGACAY ELEMENTARY SCHOOL - COMPLETE DATA BACKUP", fmt.format(Date())))
+        summaryRows.add(listOf("School Name", settings.schoolName))
+        summaryRows.add(listOf("Division / District", settings.schoolDistrict))
+        summaryRows.add(listOf("School Head / Principal", settings.schoolHead.ifBlank { "—" }))
+        summaryRows.add(listOf("Default Teacher", settings.defaultTeacherName.ifBlank { "—" }))
+        summaryRows.add(listOf("Default Grade Level", GradeLevel.fromCode(settings.defaultGradeLevelCode).displayName))
+        summaryRows.add(listOf("Default MCQ Choices", settings.defaultMcqChoicesCount.toString()))
+        summaryRows.add(listOf("Default Layout", settings.defaultLayoutType.displayName))
+        summaryRows.add(listOf("OMR Sensitivity", settings.scanSensitivity.displayName))
+        summaryRows.add(listOf("Passing Threshold (%)", settings.passingThresholdPercent.toInt().toString()))
+        summaryRows.add(emptyList())
+        summaryRows.add(listOf("Total Teachers", allTeachers.size.toString()))
+        summaryRows.add(listOf("Total Grade Levels", GradeLevel.entries.size.toString()))
+        summaryRows.add(listOf("Total Sections", allSections.size.toString()))
+        summaryRows.add(listOf("Total Subjects", allSubjects.size.toString()))
+        summaryRows.add(listOf("Total Learners", learners.size.toString()))
+        summaryRows.add(listOf("Total Examinations", exams.size.toString()))
+        summaryRows.add(listOf("Total Answer Keys", answerKeys.size.toString()))
+        summaryRows.add(listOf("Total Scanned Scores", allResults.size.toString()))
+        summaryRows.add(listOf("Total Generated Sheets", allSheets.size.toString()))
+
+        // 2. Grade Levels & Sections
+        val gradeSectionRows = mutableListOf<List<String>>()
+        gradeSectionRows.add(listOf("Grade Code", "Grade Level", "Section", "Learners Count", "Exams Count"))
+        allSections.forEach { cfg ->
+            val g = GradeLevel.fromCode(cfg.gradeLevelCode)
+            val lCount = learners.count {
+                it.gradeLevelCode == cfg.gradeLevelCode &&
+                    it.section.equals(cfg.sectionName, ignoreCase = true)
+            }
+            val eCount = exams.count {
+                it.gradeLevelCode == cfg.gradeLevelCode &&
+                    it.section.equals(cfg.sectionName, ignoreCase = true)
+            }
+            gradeSectionRows.add(listOf(g.code, g.displayName, cfg.sectionName, lCount.toString(), eCount.toString()))
+        }
+        if (allSections.isEmpty()) {
+            GradeLevel.entries.forEach { g ->
+                val lCount = learners.count { it.gradeLevelCode == g.code }
+                val eCount = exams.count { it.gradeLevelCode == g.code }
+                gradeSectionRows.add(listOf(g.code, g.displayName, "All Sections", lCount.toString(), eCount.toString()))
+            }
+        }
+
+        // 3. Teachers & Subjects
+        val teacherSubjectRows = mutableListOf<List<String>>()
+        teacherSubjectRows.add(listOf("Teachers", "Exams Handled"))
+        allTeachers.forEach { t ->
+            val count = exams.count { it.teacherName.equals(t, ignoreCase = true) }
+            teacherSubjectRows.add(listOf(t, count.toString()))
+        }
+        teacherSubjectRows.add(emptyList())
+        teacherSubjectRows.add(listOf("Subject Name", "Subject Code"))
+        allSubjects.forEach { s ->
+            teacherSubjectRows.add(listOf(s.name, s.code))
+        }
+
+        // 4. Learners
+        val learnerRows = mutableListOf<List<String>>()
+        learnerRows.add(listOf("Learner ID (DB)", "Complete Name", "Grade Level", "Section", "LRN / Learner ID"))
+        learners
+            .sortedWith(
+                compareBy<LearnerEntity> { GradeLevel.fromCode(it.gradeLevelCode).sortOrder }
+                    .thenBy { it.section.lowercase(Locale.US) }
+                    .thenBy { it.fullName.lowercase(Locale.US) }
+            )
+            .forEach { l ->
+                learnerRows.add(
+                    listOf(
+                        l.id.toString(),
+                        l.fullName,
+                        GradeLevel.fromCode(l.gradeLevelCode).displayName,
+                        l.section.ifBlank { "—" },
+                        l.learnerNumberId
+                    )
+                )
+            }
+
+        // 5. Examinations
+        val examRows = mutableListOf<List<String>>()
+        examRows.add(listOf("Exam ID", "UUID", "School", "Teacher", "Subject", "Code", "Grade", "Section", "Term", "Type", "MCQ", "Choices", "T/F", "Total Items", "Layout", "Has Key", "Exam Date"))
+        exams.forEach { ex ->
+            examRows.add(
+                listOf(
+                    ex.id.toString(),
+                    ex.examUuid,
+                    ex.schoolName,
+                    ex.teacherName,
+                    ex.subjectName,
+                    ex.subjectCode,
+                    GradeLevel.fromCode(ex.gradeLevelCode).displayName,
+                    ex.section.ifBlank { "All Sections" },
+                    ex.termLabel,
+                    ex.examTypeCode,
+                    ex.mcqCount.toString(),
+                    ex.mcqChoicesCount.toString(),
+                    ex.tfCount.toString(),
+                    ex.totalItems.toString(),
+                    ex.layoutType,
+                    if (keyByExamId.containsKey(ex.id)) "Yes" else "No",
+                    fmt.format(Date(ex.examDateMillis))
+                )
+            )
+        }
+
+        // 6. Answer Keys
+        val keyRows = mutableListOf<List<String>>()
+        keyRows.add(listOf("Exam ID", "Subject", "Grade & Section", "Term & Type", "Version", "Source", "Item #", "Correct Answer"))
+        answerKeys.forEach { k ->
+            val ex = examById[k.examId]
+            val keyMap = ScoringEngine.decodeKeyMap(k.answersJson)
+            keyMap.toSortedMap().forEach { (itemNum, ans) ->
+                keyRows.add(
+                    listOf(
+                        k.examId.toString(),
+                        ex?.subjectName.orEmpty(),
+                        ex?.let { "${GradeLevel.fromCode(it.gradeLevelCode).displayName} ${it.section}".trim() }.orEmpty(),
+                        ex?.let { "${it.termLabel} ${it.examTypeCode}" }.orEmpty(),
+                        k.currentVersion.toString(),
+                        k.lastSource,
+                        itemNum.toString(),
+                        ans
+                    )
+                )
+            }
+        }
+
+        // 7. Scores & Scan Results
+        val scoreRows = mutableListOf<List<String>>()
+        scoreRows.add(listOf("Exam ID", "School", "Teacher", "Subject", "Grade", "Term", "Exam Type", "Sheet Code", "Learner Name", "Grade & Section", "Correct", "Incorrect", "Unanswered", "Needs Review", "Total", "Percentage", "Manually Corrected", "Scanned At"))
         allResults.forEach { r ->
             val ex = examById[r.examId]
-            rows.add(
+            scoreRows.add(
                 listOf(
                     r.examId.toString(),
                     ex?.schoolName.orEmpty(),
@@ -304,13 +474,48 @@ object ExcelWorkbookCodec {
                     r.learnerName,
                     r.gradeSection,
                     r.correctCount.toString(),
+                    r.incorrectCount.toString(),
+                    r.unansweredCount.toString(),
+                    r.needsReviewCount.toString(),
                     r.totalItems.toString(),
                     ScoringEngine.formatPercent(r.percentage),
+                    if (r.wasManuallyCorrected) "Yes" else "No",
                     fmt.format(Date(r.scannedAtMillis))
                 )
             )
         }
-        writeXlsxFile(outFile, listOf(ExcelSheetData("All Examination Records", rows)))
+
+        // 8. Generated Answer Sheets
+        val sheetRows = mutableListOf<List<String>>()
+        sheetRows.add(listOf("Exam ID", "Subject", "Seq #", "Sheet Code", "Learner Name", "Grade & Section", "Is Answer Key Sheet"))
+        allSheets.forEach { sh ->
+            val ex = examById[sh.examId]
+            sheetRows.add(
+                listOf(
+                    sh.examId.toString(),
+                    ex?.subjectName.orEmpty(),
+                    sh.sequenceNumber.toString(),
+                    sh.sheetCode,
+                    sh.learnerNameSnapshot,
+                    sh.gradeSectionSnapshot,
+                    if (sh.isAnswerKeySheet) "Yes" else "No"
+                )
+            )
+        }
+
+        writeXlsxFile(
+            outFile = outFile,
+            sheets = listOf(
+                ExcelSheetData("School & Summary", summaryRows),
+                ExcelSheetData("Grade & Sections", gradeSectionRows),
+                ExcelSheetData("Teachers & Subjects", teacherSubjectRows),
+                ExcelSheetData("Learners", learnerRows),
+                ExcelSheetData("Examinations", examRows),
+                ExcelSheetData("Answer Keys", keyRows),
+                ExcelSheetData("Scores & Scan Results", scoreRows),
+                ExcelSheetData("Generated Sheets", sheetRows)
+            )
+        )
         return outFile
     }
 

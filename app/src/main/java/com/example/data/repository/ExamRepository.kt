@@ -16,6 +16,7 @@ import com.example.data.model.DetectedItemAnswer
 import com.example.data.model.ExamType
 import com.example.data.model.GradeLevel
 import com.example.data.model.SheetLayoutType
+import com.example.data.model.SubjectConfig
 import com.example.domain.scoring.ScoringEngine
 import com.example.domain.scoring.SheetCodeGenerator
 import kotlinx.coroutines.flow.Flow
@@ -29,9 +30,14 @@ import java.util.UUID
 
 @Serializable
 data class FullBackupPayload(
-    val formatVersion: Int = 1,
+    val formatVersion: Int = 2,
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val settings: AppSettings,
+    val teachers: List<String> = emptyList(),
+    val gradeLevels: List<String> = GradeLevel.entries.map { "${it.code}:${it.displayName}" },
+    val classSections: List<ClassSectionConfig> = emptyList(),
+    val subjects: List<SubjectConfig> = emptyList(),
+    val schoolLogoBase64: String = "",
     val exams: List<ExamEntity>,
     val learners: List<LearnerEntity>,
     val answerSheets: List<AnswerSheetEntity>,
@@ -709,11 +715,55 @@ class ExamRepository(
         }
     }
 
-    suspend fun exportFullBackupJson(): String {
+    suspend fun exportFullBackupJson(schoolLogoBase64: String = ""): String {
+        val currentSettings = settingsDataStore.getCurrentSettings()
+        val allExams = examDao.getAllExamsOnce()
+        val allLearners = learnerDao.getAllLearnersOnce()
+
+        val allTeachers = (
+            listOf(currentSettings.defaultTeacherName.trim()) +
+                allExams.map { it.teacherName.trim() }
+            )
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase(Locale.US) }
+            .sorted()
+
+        val allSections = (
+            currentSettings.classSections +
+                allLearners.filter { it.section.isNotBlank() }.map {
+                    ClassSectionConfig(it.gradeLevelCode, it.section.trim())
+                } +
+                allExams.filter { it.section.isNotBlank() }.map {
+                    ClassSectionConfig(it.gradeLevelCode, it.section.trim())
+                }
+            )
+            .distinctBy { "${it.gradeLevelCode}|${it.sectionName.trim().lowercase(Locale.US)}" }
+            .sortedWith(
+                compareBy<ClassSectionConfig> { GradeLevel.fromCode(it.gradeLevelCode).sortOrder }
+                    .thenBy { it.sectionName.lowercase(Locale.US) }
+            )
+
+        val allSubjects = (
+            currentSettings.customSubjects +
+                allExams.filter { it.subjectName.isNotBlank() }.map {
+                    SubjectConfig(it.subjectName.trim(), it.subjectCode.trim().uppercase(Locale.US))
+                }
+            )
+            .distinctBy { it.name.trim().lowercase(Locale.US) }
+
         val payload = FullBackupPayload(
-            settings = settingsDataStore.getCurrentSettings(),
-            exams = examDao.getAllExamsOnce(),
-            learners = learnerDao.getAllLearnersOnce(),
+            formatVersion = 2,
+            settings = currentSettings.copy(
+                classSections = allSections,
+                customSubjects = allSubjects
+            ),
+            teachers = allTeachers,
+            gradeLevels = GradeLevel.entries.map { "${it.code}:${it.displayName}" },
+            classSections = allSections,
+            subjects = allSubjects,
+            schoolLogoBase64 = schoolLogoBase64,
+            exams = allExams,
+            learners = allLearners,
             answerSheets = sheetDao.getAllSheetsOnce(),
             answerKeys = keyDao.getAllKeysOnce(),
             answerKeyVersions = keyDao.getAllVersionsOnce(),
@@ -723,7 +773,10 @@ class ExamRepository(
         return json.encodeToString(payload)
     }
 
-    suspend fun restoreFromBackupJson(rawJson: String): Result<FullBackupPayload> {
+    suspend fun restoreFromBackupJson(
+        rawJson: String,
+        restoredLogoPath: String? = null
+    ): Result<FullBackupPayload> {
         return runCatching {
             val payload = json.decodeFromString<FullBackupPayload>(rawJson)
             db.withTransaction {
@@ -738,7 +791,32 @@ class ExamRepository(
                 if (payload.scanResults.isNotEmpty()) scanDao.insertResults(payload.scanResults)
                 if (payload.auditLogs.isNotEmpty()) auditDao.insertLogs(payload.auditLogs)
             }
-            settingsDataStore.updateSettings(payload.settings)
+            val mergedSections = (
+                payload.settings.classSections +
+                    payload.classSections +
+                    payload.learners.filter { it.section.isNotBlank() }.map {
+                        ClassSectionConfig(it.gradeLevelCode, it.section.trim())
+                    } +
+                    payload.exams.filter { it.section.isNotBlank() }.map {
+                        ClassSectionConfig(it.gradeLevelCode, it.section.trim())
+                    }
+                ).distinctBy { "${it.gradeLevelCode}|${it.sectionName.trim().lowercase(Locale.US)}" }
+
+            val mergedSubjects = (payload.settings.customSubjects + payload.subjects)
+                .distinctBy { it.name.trim().lowercase(Locale.US) }
+
+            val mergedTeacher = payload.settings.defaultTeacherName.ifBlank {
+                payload.teachers.firstOrNull().orEmpty()
+            }
+
+            settingsDataStore.updateSettings(
+                payload.settings.copy(
+                    defaultTeacherName = mergedTeacher,
+                    schoolLogoPath = restoredLogoPath ?: payload.settings.schoolLogoPath,
+                    classSections = mergedSections,
+                    customSubjects = mergedSubjects
+                )
+            )
             payload
         }
     }

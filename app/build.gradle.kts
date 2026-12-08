@@ -17,8 +17,11 @@ android {
     applicationId = "com.aistudio.bagacayexam.qrmvkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    val propVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+    val propVersionName = project.findProperty("appVersionName") as? String
+    versionCode = propVersionCode ?: (100 + ciRunNumber)
+    versionName = propVersionName ?: if (ciRunNumber > 0) "1.0.$ciRunNumber" else "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

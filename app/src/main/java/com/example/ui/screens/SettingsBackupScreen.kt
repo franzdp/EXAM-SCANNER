@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -72,6 +73,7 @@ import com.example.data.model.GradeLevel
 import com.example.data.model.ScanSensitivity
 import com.example.data.model.SheetLayoutType
 import com.example.data.model.SubjectConfig
+import com.example.data.repository.FullBackupPayload
 import com.example.domain.export.ExcelWorkbookCodec
 import com.example.domain.export.ShareAndPrintHelper
 import com.example.domain.scoring.SheetCodeGenerator
@@ -80,25 +82,61 @@ import com.example.ui.components.SchoolTopBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.SchoolGreen
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.SettingsSubTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsBackupScreen(
     viewModel: MainViewModel,
     onBack: () -> Unit
 ) {
+    val activeSubTab by viewModel.settingsSubTab.collectAsStateWithLifecycle()
+
+    Scaffold(
+        topBar = {
+            SchoolTopBar(
+                title = "Settings and Backup",
+                subtitle = "Offline school config, sensitivity & data safety",
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            SettingsBackupPane(
+                viewModel = viewModel,
+                activeSubTab = activeSubTab
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsBackupPane(
+    viewModel: MainViewModel,
+    activeSubTab: SettingsSubTab
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val exams by viewModel.exams.collectAsStateWithLifecycle()
+    val learners by viewModel.learners.collectAsStateWithLifecycle()
+    val answerKeys by viewModel.answerKeys.collectAsStateWithLifecycle()
+    val allSheets by viewModel.allSheets.collectAsStateWithLifecycle()
     val results by viewModel.scanResults.collectAsStateWithLifecycle()
 
     var schoolName by remember { mutableStateOf(settings.schoolName) }
@@ -159,7 +197,18 @@ fun SettingsBackupScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val json = viewModel.exportBackupJson()
+                val logoBase64 = withContext(Dispatchers.IO) {
+                    val path = settings.schoolLogoPath
+                    val f = if (path.isNotBlank()) File(path) else null
+                    if (f != null && f.exists()) {
+                        runCatching {
+                            Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
+                        }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                }
+                val json = viewModel.exportBackupJson(schoolLogoBase64 = logoBase64)
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -168,7 +217,11 @@ fun SettingsBackupScreen(
                         true
                     }.getOrDefault(false)
                 }
-                Toast.makeText(context, if (ok) "Backup file exported" else "Export failed", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    context,
+                    if (ok) "Complete backup exported (all teachers, learners, keys & scores)" else "Export failed",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -202,30 +255,19 @@ fun SettingsBackupScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            SchoolTopBar(
-                title = "Settings and Backup",
-                subtitle = "Offline school config, sensitivity & data safety",
-                onBack = onBack
-            )
-        }
-    ) { innerPadding ->
-        Box(
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter
+                .widthIn(max = 760.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 760.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
+            if (activeSubTab == SettingsSubTab.SCHOOL) {
                 SectionHeader(title = "School Profile & Logo")
 
                 Row(
@@ -302,7 +344,9 @@ fun SettingsBackupScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            } // end SCHOOL
 
+            if (activeSubTab == SettingsSubTab.OMR) {
                 SectionHeader(title = "Examination & OMR Defaults")
 
                 Text("Default Grade Level", style = MaterialTheme.typography.titleSmall)
@@ -365,14 +409,17 @@ fun SettingsBackupScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            } // end OMR
 
+            if (activeSubTab == SettingsSubTab.SUBJECTS) {
+                SectionHeader(title = "Customizable Subjects")
                 // Customizable Subjects
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Customizable Subjects", style = MaterialTheme.typography.titleSmall)
+                    Text("School Subjects", style = MaterialTheme.typography.titleSmall)
                     OutlinedButton(onClick = { showAddSubjectDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
@@ -388,6 +435,9 @@ fun SettingsBackupScreen(
                         )
                     }
                 }
+            } // end SUBJECTS
+
+            if (activeSubTab != SettingsSubTab.BACKUP) {
 
                 Button(
                     onClick = {
@@ -419,10 +469,12 @@ fun SettingsBackupScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Save Settings")
                 }
+            } // end Save Settings block
 
+            if (activeSubTab == SettingsSubTab.BACKUP) {
                 SectionHeader(
-                    title = "Backup, Restore & Export",
-                    subtitle = "Save offline backups before switching or resetting your phone"
+                    title = "Complete Backup, Restore & Export",
+                    subtitle = "Exports all teachers, learners, scores, exams, answer keys, grade levels, sections, subjects, and school settings"
                 )
 
                 FlowRow(
@@ -431,23 +483,31 @@ fun SettingsBackupScreen(
                 ) {
                     Button(onClick = {
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                        backupExportLauncher.launch("BagacayExamBackup_$stamp.json")
+                        backupExportLauncher.launch("BagacayCompleteBackup_$stamp.json")
                     }) {
                         Icon(Icons.Default.Backup, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Export JSON Backup")
+                        Text("Export Complete JSON Backup")
                     }
                     OutlinedButton(onClick = {
                         backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
                     }) {
                         Icon(Icons.Default.Restore, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Restore Backup")
+                        Text("Restore Complete Backup")
                     }
                     OutlinedButton(onClick = {
                         scope.launch {
                             val file = withContext(Dispatchers.IO) {
-                                ExcelWorkbookCodec.exportAllRecordsXlsx(context, exams, results)
+                                ExcelWorkbookCodec.exportAllRecordsXlsx(
+                                    context = context,
+                                    exams = exams,
+                                    allResults = results,
+                                    settings = settings,
+                                    learners = learners,
+                                    answerKeys = answerKeys,
+                                    allSheets = allSheets
+                                )
                             }
                             pendingExcelFile = file
                             exportAllExcelLauncher.launch(file.name)
@@ -455,7 +515,7 @@ fun SettingsBackupScreen(
                     }) {
                         Icon(Icons.Default.TableChart, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Export All Records (.xlsx)")
+                        Text("Export All Data (.xlsx)")
                     }
                 }
 
@@ -505,11 +565,11 @@ fun SettingsBackupScreen(
                         }
                     }
                 }
+            } // end BACKUP
 
                 Spacer(Modifier.height(16.dp))
             }
         }
-    }
 
     if (showAddSubjectDialog) {
         var sName by remember { mutableStateOf("") }
@@ -548,11 +608,27 @@ fun SettingsBackupScreen(
             onConfirm = {
                 pendingRestoreJson = null
                 scope.launch {
-                    val res = viewModel.restoreBackupJson(raw)
+                    val restoredLogoPath = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val parsed = Json { ignoreUnknownKeys = true }.decodeFromString<FullBackupPayload>(raw)
+                            if (parsed.schoolLogoBase64.isNotBlank()) {
+                                val bytes = Base64.decode(parsed.schoolLogoBase64, Base64.DEFAULT)
+                                val dir = File(context.filesDir, "logos").apply { mkdirs() }
+                                val outFile = File(dir, "school_logo.jpg")
+                                outFile.writeBytes(bytes)
+                                outFile.absolutePath
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                    }
+                    val res = viewModel.restoreBackupJson(rawJson = raw, restoredLogoPath = restoredLogoPath)
                     Toast.makeText(
                         context,
                         res.fold(
-                            onSuccess = { "Restored ${it.exams.size} exams and ${it.learners.size} learners!" },
+                            onSuccess = {
+                                "Restored ${it.exams.size} exams, ${it.learners.size} learners, ${it.scanResults.size} scores, and ${it.answerKeys.size} keys!"
+                            },
                             onFailure = { "Invalid backup file: ${it.message}" }
                         ),
                         Toast.LENGTH_LONG

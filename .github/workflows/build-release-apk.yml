@@ -76,10 +76,14 @@ jobs:
         shell: bash
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            if [ ! -s debug.keystore ]; then
+              echo "Error: Failed to decode debug.keystore.base64; aborting to preserve app update signature compatibility."
+              exit 1
+            fi
           fi
           if [ ! -s debug.keystore ]; then
-            echo "debug.keystore missing or empty; generating CI debug keystore..."
+            echo "debug.keystore missing; generating CI debug keystore..."
             rm -f debug.keystore
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -92,7 +96,7 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
           if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
+            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | tr -d '\r\n ' | base64 -d > my-upload-key.jks
           fi
 
       - name: Build APK
@@ -102,11 +106,15 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          APP_VERSION_CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
+          APP_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER:-1}"
           GRADLE_ARGS=(
             --no-daemon
             --no-configuration-cache
             --stacktrace
             --console=plain
+            "-PappVersionCode=$APP_VERSION_CODE"
+            "-PappVersionName=$APP_VERSION_NAME"
             "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
             -Dorg.gradle.workers.max=2
           )

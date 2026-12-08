@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Help
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,7 +77,8 @@ fun ScoreResultScreen(
     viewModel: MainViewModel,
     resultId: Long,
     onBack: () -> Unit,
-    onScanAnother: (Long) -> Unit
+    onScanAnother: (Long) -> Unit,
+    onRescanSheet: (Long, String) -> Unit = { examId, _ -> onScanAnother(examId) }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -257,6 +259,13 @@ fun ScoreResultScreen(
                                 Icon(Icons.Default.CameraAlt, contentDescription = null)
                                 Spacer(Modifier.width(4.dp))
                                 Text("Scan Next")
+                            }
+                            OutlinedButton(
+                                onClick = { onRescanSheet(ex.id, res.sheetCode) }
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Rescan Sheet")
                             }
                         }
                     }

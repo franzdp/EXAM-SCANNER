@@ -29,7 +29,9 @@ data class LiveFramePreviewStatus(
     val qrPayload: SheetCodeGenerator.ParsedQrPayload?,
     val cornersFoundCount: Int,
     val alignmentStatus: AlignmentStatus,
-    val guidanceMessage: String
+    val guidanceMessage: String,
+    val meanLuminance: Float = 255f,
+    val isClearFrame: Boolean = false
 )
 
 data class OmrScanOutput(
@@ -63,28 +65,80 @@ object OmrScannerEngine {
     )
 
     fun inspectLiveFrame(bitmap: Bitmap): LiveFramePreviewStatus {
-        val qr = QrCodeCodec.decodeFromBitmap(bitmap)
+        var qr = QrCodeCodec.decodeFromBitmap(bitmap)
         val grayImg = buildGrayAndBinary(bitmap, maxDim = 1150)
+        val (meanLuma, sharpness) = measureLuminanceAndSharpness(grayImg)
         val corners = findCornerFiducials(grayImg, qr)
         val foundCount = corners.count { it != null }
+        if (qr == null && foundCount == 4) {
+            val scaleX = bitmap.width.toFloat() / grayImg.width.toFloat()
+            val scaleY = bitmap.height.toFloat() / grayImg.height.toFloat()
+            val fullCorners = corners.mapNotNull { pt ->
+                pt?.let { SheetPoint(it.x * scaleX, it.y * scaleY) }
+            }
+            if (fullCorners.size == 4) {
+                qr = tryDecodeRectifiedQr(
+                    source = bitmap,
+                    srcCorners = fullCorners,
+                    canonicalFiducials = listOf(
+                        OmrSheetLayout.TOP_LEFT_FIDUCIAL,
+                        OmrSheetLayout.TOP_RIGHT_FIDUCIAL,
+                        OmrSheetLayout.BOTTOM_LEFT_FIDUCIAL,
+                        OmrSheetLayout.BOTTOM_RIGHT_FIDUCIAL
+                    )
+                )
+            }
+        }
         val status = when {
             foundCount == 4 -> AlignmentStatus.ALIGNED_4_CORNERS
             foundCount == 3 -> AlignmentStatus.ESTIMATED_3_CORNERS
             else -> AlignmentStatus.NOT_FOUND
         }
+        val isClear = foundCount == 4 && qr != null && sharpness >= 4.2f && meanLuma >= 42f
         val msg = when {
-            foundCount < 3 -> "Fit all 4 corner squares inside the A4 frame"
+            foundCount < 3 -> if (meanLuma < 85f) "Low light — turning on light, fit 4 corners" else "Fit all 4 corner squares inside the A4 frame"
             qr == null && foundCount == 4 -> "4/4 corners locked — hold steady to read QR"
             qr == null -> "3/4 corners found — bring 4th corner into A4 frame"
-            foundCount == 3 -> "QR locked (${qr.payload.sheetCode}) — 4th corner estimated"
-            else -> "Ready! Sheet ${qr.payload.sheetCode} locked"
+            foundCount == 3 -> "QR locked (${qr.payload.sheetCode}) — align 4th corner"
+            isClear -> "Clear & Ready! Checking ${qr.payload.sheetCode}..."
+            else -> "4/4 locked (${qr.payload.sheetCode}) — hold steady to focus"
         }
         return LiveFramePreviewStatus(
             qrPayload = qr?.payload,
             cornersFoundCount = foundCount,
             alignmentStatus = status,
-            guidanceMessage = msg
+            guidanceMessage = msg,
+            meanLuminance = meanLuma,
+            isClearFrame = isClear
         )
+    }
+
+    private fun measureLuminanceAndSharpness(img: GrayImage): Pair<Float, Float> {
+        val sx = (img.width * 0.16f).roundToInt().coerceIn(0, img.width - 2)
+        val ex = (img.width * 0.84f).roundToInt().coerceIn(sx + 2, img.width - 1)
+        val sy = (img.height * 0.14f).roundToInt().coerceIn(0, img.height - 2)
+        val ey = (img.height * 0.86f).roundToInt().coerceIn(sy + 2, img.height - 1)
+        var lumaSum = 0L
+        var diffSum = 0L
+        var count = 0L
+        val step = 6
+        var y = sy
+        while (y < ey) {
+            val rowOff = y * img.width
+            var x = sx
+            while (x < ex) {
+                val c = img.gray[rowOff + x]
+                val right = img.gray[rowOff + x + 1]
+                val down = img.gray[rowOff + img.width + x]
+                lumaSum += c
+                diffSum += abs(c - right) + abs(c - down)
+                count++
+                x += step
+            }
+            y += step
+        }
+        if (count == 0L) return 180f to 0f
+        return (lumaSum.toFloat() / count.toFloat()) to (diffSum.toFloat() / (count * 2f))
     }
 
     /**
@@ -1194,10 +1248,31 @@ object OmrScannerEngine {
             color = Color.argb(60, 217, 119, 6)
         }
 
+        val blankRowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+            color = Color.parseColor("#D97706")
+        }
+        val blankRowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(35, 217, 119, 6)
+        }
+
         val byItem = detectedAnswers.associateBy { it.itemNumber }
         for (row in geometry.itemRows) {
             val det = byItem[row.itemNumber] ?: continue
             val isWarn = det.reviewReason != ReviewReason.NONE
+            if (det.selectedAnswer == null && row.bubbles.isNotEmpty()) {
+                val firstB = row.bubbles.first()
+                val lastB = row.bubbles.last()
+                val pad = (firstB.radius + 3f) * scale
+                val left = firstB.centerX * scale - pad
+                val top = firstB.centerY * scale - pad
+                val right = lastB.centerX * scale + pad
+                val bottom = lastB.centerY * scale + pad
+                canvas.drawRoundRect(left, top, right, bottom, 8f, 8f, blankRowFill)
+                canvas.drawRoundRect(left, top, right, bottom, 8f, 8f, blankRowStroke)
+            }
             for (bubble in row.bubbles) {
                 val isSelected = det.selectedAnswer == bubble.choiceLabel ||
                     (isWarn && det.candidateAnswers.contains(bubble.choiceLabel))

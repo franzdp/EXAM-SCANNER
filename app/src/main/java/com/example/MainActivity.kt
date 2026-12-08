@@ -25,16 +25,18 @@ import com.example.ui.navigation.SheetGeneratorRoute
 import com.example.ui.screens.AnswerKeyScreen
 import com.example.ui.screens.AnswerSheetGeneratorScreen
 import com.example.ui.screens.ClassRecordsScreen
-import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExamCreateScreen
 import com.example.ui.screens.ExamRecordsScreen
 import com.example.ui.screens.LearnerManagementScreen
+import com.example.ui.screens.MainWorkspaceScreen
 import com.example.ui.screens.OmrScannerScreen
 import com.example.ui.screens.ReportsAndAnalyticsScreen
 import com.example.ui.screens.ScoreResultScreen
 import com.example.ui.screens.SettingsBackupScreen
 import com.example.ui.theme.BagacayExamTheme
+import com.example.ui.viewmodel.ExamSubTab
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.WorkspaceTab
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,13 +56,32 @@ class MainActivity : ComponentActivity() {
                     startDestination = DashboardRoute
                 ) {
                     composable<DashboardRoute> {
-                        DashboardScreen(
+                        MainWorkspaceScreen(
                             viewModel = vm,
-                            onExaminations = { navController.navigate(RecordsRoute()) },
-                            onLearners = { navController.navigate(LearnersRoute) },
-                            onScanSheets = { navController.navigate(ScannerRoute()) },
-                            onClassRecords = { navController.navigate(ClassRecordsRoute()) },
-                            onSettings = { navController.navigate(SettingsRoute) }
+                            onGoCreateExam = { navController.navigate(ExamCreateRoute()) },
+                            onGoEditExam = { examId ->
+                                navController.navigate(ExamCreateRoute(examId = examId))
+                            },
+                            onGoAnswerKey = { examId ->
+                                navController.navigate(AnswerKeyRoute(examId = examId))
+                            },
+                            onGoScanner = { examId ->
+                                navController.navigate(ScannerRoute(examId = examId))
+                            },
+                            onGoScanKey = { examId ->
+                                navController.navigate(
+                                    ScannerRoute(
+                                        examId = examId,
+                                        initialMode = ScanMode.ANSWER_KEY.name
+                                    )
+                                )
+                            },
+                            onGoReports = { examId ->
+                                navController.navigate(ReportsRoute(examId = examId))
+                            },
+                            onOpenResult = { resultId ->
+                                navController.navigate(ScoreResultRoute(resultId = resultId))
+                            }
                         )
                     }
 
@@ -71,8 +92,8 @@ class MainActivity : ComponentActivity() {
                             examId = route.examId,
                             onBack = { navController.popBackStack() },
                             onExamCreated = { newId ->
+                                vm.selectExam(newId, ExamSubTab.WORKSPACE)
                                 navController.popBackStack()
-                                navController.navigate(RecordsRoute(examId = newId))
                             },
                             onExamUpdated = { _ ->
                                 navController.popBackStack()
@@ -119,6 +140,7 @@ class MainActivity : ComponentActivity() {
                             viewModel = vm,
                             initialExamId = route.examId,
                             initialModeName = route.initialMode,
+                            initialRescanSheetCode = route.rescanSheetCode,
                             onBack = { navController.popBackStack() },
                             onGoAnswerKey = { examId ->
                                 navController.navigate(AnswerKeyRoute(examId = examId))
@@ -141,6 +163,19 @@ class MainActivity : ComponentActivity() {
                                 if (!prevIsScanner) {
                                     navController.navigate(ScannerRoute(examId = examId))
                                 }
+                            },
+                            onRescanSheet = { examId, sheetCode ->
+                                val prevIsScanner = navController.previousBackStackEntry?.destination?.hasRoute<ScannerRoute>() == true
+                                navController.popBackStack()
+                                if (prevIsScanner) {
+                                    navController.popBackStack()
+                                }
+                                navController.navigate(
+                                    ScannerRoute(
+                                        examId = examId,
+                                        rescanSheetCode = sheetCode
+                                    )
+                                )
                             }
                         )
                     }
@@ -196,8 +231,14 @@ class MainActivity : ComponentActivity() {
                             onOpenResult = { resultId ->
                                 navController.navigate(ScoreResultRoute(resultId = resultId))
                             },
-                            onOpenLearners = { navController.navigate(LearnersRoute) },
-                            onOpenExaminations = { navController.navigate(RecordsRoute()) }
+                            onOpenLearners = {
+                                vm.selectTab(WorkspaceTab.CLASS)
+                                navController.popBackStack()
+                            },
+                            onOpenExaminations = {
+                                vm.selectTab(WorkspaceTab.EXAMS)
+                                navController.popBackStack()
+                            }
                         )
                     }
 

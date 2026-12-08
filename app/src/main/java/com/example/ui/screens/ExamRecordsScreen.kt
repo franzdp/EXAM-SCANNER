@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,6 +86,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
+import com.example.ui.viewmodel.ExamSubTab
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,12 +96,83 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExamRecordsScreen(
     viewModel: MainViewModel,
     initialExamId: Long,
     onBack: () -> Unit,
+    onGoCreateExam: () -> Unit,
+    onGoEditExam: (Long) -> Unit,
+    onGoAnswerKey: (Long) -> Unit,
+    onGoScanner: (Long) -> Unit,
+    onGoScanKey: (Long) -> Unit,
+    onGoReports: (Long) -> Unit,
+    onOpenResult: (Long) -> Unit
+) {
+    val exams by viewModel.exams.collectAsStateWithLifecycle()
+    val vmSelectedExamId by viewModel.selectedExamId.collectAsStateWithLifecycle()
+    val activeSubTab by viewModel.examSubTab.collectAsStateWithLifecycle()
+
+    LaunchedEffect(initialExamId) {
+        if (initialExamId > 0L) {
+            viewModel.selectExam(initialExamId)
+        }
+    }
+
+    val activeExam = exams.firstOrNull { it.id == vmSelectedExamId }
+    BackHandler(enabled = activeExam != null) {
+        viewModel.selectExam(null)
+    }
+
+    Scaffold(
+        topBar = {
+            SchoolTopBar(
+                title = activeExam?.subjectName ?: "Examination",
+                subtitle = if (activeExam != null) {
+                    val secText = if (activeExam.section.isNotBlank()) " • Sec. ${activeExam.section}" else ""
+                    "${GradeLevel.fromCode(activeExam.gradeLevelCode).displayName}$secText • ${activeExam.termLabel} ${activeExam.examTypeCode}"
+                } else {
+                    "Create examinations & open exam workspace"
+                },
+                onBack = {
+                    if (activeExam != null) viewModel.selectExam(null) else onBack()
+                }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            ExamManagementPane(
+                viewModel = viewModel,
+                selectedExamId = vmSelectedExamId,
+                activeSubTab = activeSubTab,
+                onSelectExam = { viewModel.selectExam(it) },
+                onSelectSubTab = { viewModel.selectExamSubTab(it) },
+                onGoCreateExam = onGoCreateExam,
+                onGoEditExam = onGoEditExam,
+                onGoAnswerKey = onGoAnswerKey,
+                onGoScanner = onGoScanner,
+                onGoScanKey = onGoScanKey,
+                onGoReports = onGoReports,
+                onOpenResult = onOpenResult
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ExamManagementPane(
+    viewModel: MainViewModel,
+    selectedExamId: Long?,
+    activeSubTab: ExamSubTab,
+    onSelectExam: (Long?) -> Unit,
+    onSelectSubTab: (ExamSubTab) -> Unit,
     onGoCreateExam: () -> Unit,
     onGoEditExam: (Long) -> Unit,
     onGoAnswerKey: (Long) -> Unit,
@@ -117,20 +190,10 @@ fun ExamRecordsScreen(
     var gradeFilter by remember { mutableStateOf<GradeLevel?>(null) }
     var termFilter by remember { mutableStateOf("All") }
     var typeFilter by remember { mutableStateOf<ExamType?>(null) }
-    var selectedExam by remember { mutableStateOf<ExamEntity?>(null) }
     var deletingExam by remember { mutableStateOf<ExamEntity?>(null) }
 
-    LaunchedEffect(exams, initialExamId) {
-        if (initialExamId > 0 && selectedExam == null) {
-            selectedExam = exams.firstOrNull { it.id == initialExamId }
-        } else if (selectedExam != null) {
-            val refreshed = exams.firstOrNull { it.id == selectedExam!!.id }
-            if (refreshed != null) selectedExam = refreshed
-        }
-    }
-
-    BackHandler(enabled = selectedExam != null) {
-        selectedExam = null
+    val selectedExam = remember(exams, selectedExamId) {
+        selectedExamId?.let { id -> exams.firstOrNull { it.id == id } }
     }
 
     val filteredExams = remember(exams, subjectFilter, gradeFilter, termFilter, typeFilter) {
@@ -142,44 +205,25 @@ fun ExamRecordsScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            val active = selectedExam
-            SchoolTopBar(
-                title = active?.subjectName ?: "Examination",
-                subtitle = if (active != null) {
-                    val secText = if (active.section.isNotBlank()) " • Sec. ${active.section}" else ""
-                    "${GradeLevel.fromCode(active.gradeLevelCode).displayName}$secText • ${active.termLabel} ${active.examTypeCode}"
-                } else {
-                    "Create examinations & open exam workspace"
-                },
-                onBack = {
-                    if (selectedExam != null) selectedExam = null else onBack()
-                }
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        if (selectedExam != null) {
+            ExamDetailView(
+                viewModel = viewModel,
+                exam = selectedExam,
+                activeSubTab = activeSubTab,
+                onSelectSubTab = onSelectSubTab,
+                onGoEditExam = { onGoEditExam(selectedExam.id) },
+                onGoAnswerKey = { onGoAnswerKey(selectedExam.id) },
+                onGoScanner = { onGoScanner(selectedExam.id) },
+                onGoScanKey = { onGoScanKey(selectedExam.id) },
+                onGoReports = { onGoReports(selectedExam.id) },
+                onOpenResult = onOpenResult,
+                onRequestDelete = { deletingExam = selectedExam }
             )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            val activeExam = selectedExam
-            if (activeExam != null) {
-                ExamDetailView(
-                    viewModel = viewModel,
-                    exam = activeExam,
-                    onGoEditExam = { onGoEditExam(activeExam.id) },
-                    onGoAnswerKey = { onGoAnswerKey(activeExam.id) },
-                    onGoScanner = { onGoScanner(activeExam.id) },
-                    onGoScanKey = { onGoScanKey(activeExam.id) },
-                    onGoReports = { onGoReports(activeExam.id) },
-                    onOpenResult = onOpenResult,
-                    onRequestDelete = { deletingExam = activeExam }
-                )
-            } else if (exams.isEmpty()) {
+        } else if (exams.isEmpty()) {
                 Box(modifier = Modifier.padding(16.dp)) {
                     EmptyStateCard(
                         icon = Icons.Default.FolderOpen,
@@ -196,8 +240,8 @@ fun ExamRecordsScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 840.dp)
-                        .padding(16.dp),
+                        .widthIn(max = 840.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
@@ -296,7 +340,7 @@ fun ExamRecordsScreen(
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { selectedExam = exam },
+                                    .clickable { onSelectExam(exam.id) },
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             ) {
@@ -334,7 +378,7 @@ fun ExamRecordsScreen(
                                             )
                                         }
                                         Button(
-                                            onClick = { selectedExam = exam },
+                                            onClick = { onSelectExam(exam.id) },
                                             colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
                                             modifier = Modifier.testTag("exam_open_workspace_${exam.id}")
                                         ) {
@@ -350,7 +394,6 @@ fun ExamRecordsScreen(
                 }
             }
         }
-    }
 
     deletingExam?.let { target ->
         ConfirmActionDialog(
@@ -361,7 +404,7 @@ fun ExamRecordsScreen(
             onConfirm = {
                 scope.launch {
                     viewModel.deleteExam(target.id)
-                    if (selectedExam?.id == target.id) selectedExam = null
+                    if (selectedExamId == target.id) onSelectExam(null)
                     deletingExam = null
                 }
             },
@@ -375,6 +418,8 @@ fun ExamRecordsScreen(
 private fun ExamDetailView(
     viewModel: MainViewModel,
     exam: ExamEntity,
+    activeSubTab: ExamSubTab,
+    onSelectSubTab: (ExamSubTab) -> Unit,
     onGoEditExam: () -> Unit,
     onGoAnswerKey: () -> Unit,
     onGoScanner: () -> Unit,
@@ -480,11 +525,11 @@ private fun ExamDetailView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 840.dp)
-            .padding(16.dp),
+            .widthIn(max = 840.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Exam Summary Header Card
+        // Exam Summary Header Card (always visible at top of active exam)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
@@ -524,73 +569,162 @@ private fun ExamDetailView(
             }
         }
 
-        // Workspace Quick Actions: Scan, Update, Answer Key, Scan AS_KEY, Item Analysis
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        if (activeSubTab == ExamSubTab.WORKSPACE) {
+            // Workspace Quick Actions: Scan, Update, Answer Key, Scan AS_KEY, Item Analysis
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    SectionHeader(
-                        title = "Examination Workspace",
-                        subtitle = "Update exam details, manage answer keys, scan learner papers & run item analysis"
-                    )
-                    Button(
-                        onClick = onGoScanner,
-                        colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("workspace_scan_button")
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Scan Learners' Answers", fontWeight = FontWeight.Bold)
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onGoEditExam,
-                            modifier = Modifier.testTag("workspace_update_exam_button")
+                        SectionHeader(
+                            title = "Examination Workspace",
+                            subtitle = "Update exam details, manage answer keys, scan learner papers & run item analysis"
+                        )
+                        Button(
+                            onClick = onGoScanner,
+                            colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("workspace_scan_button")
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Update Exam")
+                            Icon(Icons.Default.CameraAlt, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scan Learners' Answers", fontWeight = FontWeight.Bold)
                         }
-                        OutlinedButton(
-                            onClick = onGoAnswerKey,
-                            modifier = Modifier.testTag("workspace_enter_key_button")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Key, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Enter Answer Key")
+                            OutlinedButton(
+                                onClick = onGoEditExam,
+                                modifier = Modifier.testTag("workspace_update_exam_button")
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Update Exam")
+                            }
+                            OutlinedButton(
+                                onClick = onGoAnswerKey,
+                                modifier = Modifier.testTag("workspace_enter_key_button")
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Enter Answer Key")
+                            }
+                            OutlinedButton(
+                                onClick = onGoScanKey,
+                                modifier = Modifier.testTag("workspace_scan_key_button")
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Scan Answer Key")
+                            }
+                            OutlinedButton(onClick = onGoReports) {
+                                Icon(Icons.Default.Analytics, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Item Analysis")
+                            }
                         }
-                        OutlinedButton(
-                            onClick = onGoScanKey,
-                            modifier = Modifier.testTag("workspace_scan_key_button")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Scan Answer Key")
-                        }
-                        OutlinedButton(onClick = onGoReports) {
-                            Icon(Icons.Default.Analytics, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Item Analysis")
+                            OutlinedButton(onClick = { onSelectSubTab(ExamSubTab.SHEETS) }) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Request Sheets (${learnerSheets.size})")
+                            }
+                            OutlinedButton(onClick = { onSelectSubTab(ExamSubTab.SCORES) }) {
+                                Text("Scanned Scores (${results.size})")
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Integrated Class Selector (Grade & Section) -> Request Answer Sheets (All or Specific Learners)
+        if (activeSubTab == ExamSubTab.ANSWER_KEY) {
+            item {
+                val keyMap = remember(keyEntity?.answersJson) {
+                    keyEntity?.let { ScoringEngine.decodeKeyMap(it.answersJson) }.orEmpty()
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(
+                            title = "Answer Key",
+                            subtitle = if (keyEntity != null) {
+                                "Version ${keyEntity!!.currentVersion} saved (${keyMap.size}/${currentExam.totalItems} items)"
+                            } else {
+                                "No answer key saved yet — enter manually or scan AS_KEY sheet"
+                            }
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onGoAnswerKey,
+                                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
+                                modifier = Modifier.testTag("workspace_enter_key_button")
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Enter / Edit Answer Key")
+                            }
+                            OutlinedButton(
+                                onClick = onGoScanKey,
+                                modifier = Modifier.testTag("workspace_scan_key_button")
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Scan AS_KEY Sheet")
+                            }
+                        }
+                        if (keyMap.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                (1..currentExam.totalItems).forEach { q ->
+                                    val ans = keyMap[q] ?: "—"
+                                    Surface(
+                                        color = SchoolGreen.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "$q:$ans",
+                                            fontFamily = MonoFontFamily,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SchoolGreen,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeSubTab == ExamSubTab.SHEETS) {
+            // Integrated Class Selector (Grade & Section) -> Request Answer Sheets (All or Specific Learners)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -853,37 +987,43 @@ private fun ExamDetailView(
         }
 
         generatedLearnerPdf?.let { pdfFile ->
-            item {
-                PdfActionCard(
-                    title = "Class Answer Sheets PDF",
-                    subtitle = pdfFile.name,
-                    onOpen = { ShareAndPrintHelper.openFile(context, pdfFile, "application/pdf") },
-                    onSave = {
-                        pendingSaveFile = pdfFile
-                        savePdfLauncher.launch(pdfFile.name)
-                    },
-                    onPrint = { ShareAndPrintHelper.printPdfFile(context, pdfFile, pdfFile.nameWithoutExtension) },
-                    onShare = { ShareAndPrintHelper.shareFile(context, pdfFile, "application/pdf", "Share Learner Answer Sheets") }
-                )
+            if (activeSubTab == ExamSubTab.SHEETS) {
+                item {
+                    PdfActionCard(
+                        title = "Class Answer Sheets PDF",
+                        subtitle = pdfFile.name,
+                        onOpen = { ShareAndPrintHelper.openFile(context, pdfFile, "application/pdf") },
+                        onSave = {
+                            pendingSaveFile = pdfFile
+                            savePdfLauncher.launch(pdfFile.name)
+                        },
+                        onPrint = { ShareAndPrintHelper.printPdfFile(context, pdfFile, pdfFile.nameWithoutExtension) },
+                        onShare = { ShareAndPrintHelper.shareFile(context, pdfFile, "application/pdf", "Share Learner Answer Sheets") }
+                    )
+                }
             }
         }
 
         generatedKeyPdf?.let { keyFile ->
-            item {
-                PdfActionCard(
-                    title = "Official Answer Key Sheet (AS_KEY)",
-                    subtitle = keyFile.name,
-                    onOpen = { ShareAndPrintHelper.openFile(context, keyFile, "application/pdf") },
-                    onSave = {
-                        pendingSaveFile = keyFile
-                        savePdfLauncher.launch(keyFile.name)
-                    },
-                    onPrint = { ShareAndPrintHelper.printPdfFile(context, keyFile, keyFile.nameWithoutExtension) },
-                    onShare = { ShareAndPrintHelper.shareFile(context, keyFile, "application/pdf", "Share AS_KEY Sheet") }
-                )
+            if (activeSubTab == ExamSubTab.SHEETS) {
+                item {
+                    PdfActionCard(
+                        title = "Official Answer Key Sheet (AS_KEY)",
+                        subtitle = keyFile.name,
+                        onOpen = { ShareAndPrintHelper.openFile(context, keyFile, "application/pdf") },
+                        onSave = {
+                            pendingSaveFile = keyFile
+                            savePdfLauncher.launch(keyFile.name)
+                        },
+                        onPrint = { ShareAndPrintHelper.printPdfFile(context, keyFile, keyFile.nameWithoutExtension) },
+                        onShare = { ShareAndPrintHelper.shareFile(context, keyFile, "application/pdf", "Share AS_KEY Sheet") }
+                    )
+                }
             }
         }
+        } // end ExamSubTab.SHEETS
 
+        if (activeSubTab == ExamSubTab.ANALYSIS) {
         // Per-Exam Item Analysis Reporting (On Request)
         item {
             val keyMap = remember(keyEntity?.answersJson) {
@@ -1015,7 +1155,9 @@ private fun ExamDetailView(
                 }
             }
         }
+        } // end ExamSubTab.ANALYSIS
 
+        if (activeSubTab == ExamSubTab.SCORES) {
         // Scanned Learner Scores
         item {
             SectionHeader(
@@ -1075,5 +1217,6 @@ private fun ExamDetailView(
                 }
             }
         }
+        } // end ExamSubTab.SCORES
     }
 }

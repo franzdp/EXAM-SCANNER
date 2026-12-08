@@ -5,11 +5,13 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,11 +19,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -45,7 +50,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,19 +74,55 @@ import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SchoolTopBar
 import com.example.ui.components.SectionHeader
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.SchoolGreen
+import com.example.ui.viewmodel.ClassSubTab
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LearnerManagementScreen(
     viewModel: MainViewModel,
     onBack: () -> Unit
+) {
+    val activeSubTab by viewModel.classSubTab.collectAsStateWithLifecycle()
+    val learners by viewModel.learners.collectAsStateWithLifecycle()
+
+    Scaffold(
+        topBar = {
+            SchoolTopBar(
+                title = "Class",
+                subtitle = "${learners.size} learners registered",
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LearnerManagementPane(
+                viewModel = viewModel,
+                activeSubTab = activeSubTab,
+                onSelectSubTab = { viewModel.selectClassSubTab(it) }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LearnerManagementPane(
+    viewModel: MainViewModel,
+    activeSubTab: ClassSubTab,
+    onSelectSubTab: (ClassSubTab) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -197,220 +240,307 @@ fun LearnerManagementScreen(
 
     val sectionCountTotal = allKnownSectionsByGrade.values.sumOf { it.size }
 
-    Scaffold(
-        topBar = {
-            SchoolTopBar(
-                title = "Class",
-                subtitle = "${learners.size} learners • $sectionCountTotal sections across grades",
-                onBack = onBack
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                containerColor = SchoolGreen,
-                contentColor = MaterialTheme.colorScheme.onSecondary,
-                modifier = Modifier.testTag("add_learner_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Learner")
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        if (activeSubTab == ClassSubTab.IMPORT_CLASSES) {
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 820.dp)
-                    .padding(16.dp),
+                    .widthIn(max = 820.dp),
+                contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Clean Quick Actions Card: Bulk Upload CSV, CSV Template (opens Messenger directly), Add Grade & Section
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                ) {
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                item {
+                    SectionHeader(
+                        title = "Bulk CSV & Class Sections",
+                        subtitle = "Create Grade Levels & Sections or upload your class roster via CSV template"
+                    )
+                }
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                importFileLauncher.launch(
-                                    arrayOf(
-                                        "text/csv",
-                                        "text/comma-separated-values",
-                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        "application/vnd.ms-excel",
-                                        "*/*"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    importFileLauncher.launch(
+                                        arrayOf(
+                                            "text/csv",
+                                            "text/comma-separated-values",
+                                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            "application/vnd.ms-excel",
+                                            "*/*"
+                                        )
                                     )
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
-                            modifier = Modifier.testTag("import_learners_button")
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Bulk Upload CSV")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val template = ExcelWorkbookCodec.createSampleLearnersCsv(context)
-                                ShareAndPrintHelper.shareFileViaMessenger(
-                                    context = context,
-                                    file = template,
-                                    mimeType = "text/csv",
-                                    chooserTitle = "Send CSV Template via Messenger"
-                                )
-                            },
-                            modifier = Modifier.testTag("download_csv_template_button")
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("CSV Template")
-                        }
-                        OutlinedButton(
-                            onClick = { showAddSectionDialog = true },
-                            modifier = Modifier.testTag("add_section_button")
-                        ) {
-                            Icon(Icons.Default.Class, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add Grade & Section")
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    label = { Text("Search learner name, section, or LRN/ID") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                SectionHeader(
-                    title = "1. Grade Levels & 2. Sections",
-                    subtitle = "Create classes manually or in bulk via CSV template (no subject column). Unique #001+ auto-assigned."
-                )
-
-                // Grade Filter Chips with learner counts
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedGradeFilter == null,
-                        onClick = { selectedGradeFilter = null; selectedSectionFilter = "All" },
-                        label = { Text("All Grades (${learners.size})") }
-                    )
-                    GradeLevel.entries.forEach { g ->
-                        val count = learners.count { it.gradeLevelCode == g.code }
-                        FilterChip(
-                            selected = selectedGradeFilter == g,
-                            onClick = { selectedGradeFilter = g; selectedSectionFilter = "All" },
-                            label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
-                        )
-                    }
-                }
-
-                // Section Chips with live counts
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    allSectionsForGrade.forEach { sec ->
-                        val secCount = if (sec == "All") {
-                            learners.count { selectedGradeFilter == null || it.gradeLevelCode == selectedGradeFilter!!.code }
-                        } else {
-                            learners.count {
-                                (selectedGradeFilter == null || it.gradeLevelCode == selectedGradeFilter!!.code) &&
-                                    it.section.equals(sec, ignoreCase = true)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("import_learners_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Bulk Upload CSV Roster", fontWeight = FontWeight.Bold)
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val template = ExcelWorkbookCodec.createSampleLearnersCsv(context)
+                                        ShareAndPrintHelper.shareFileViaMessenger(
+                                            context = context,
+                                            file = template,
+                                            mimeType = "text/csv",
+                                            chooserTitle = "Send CSV Template via Messenger"
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("download_csv_template_button")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("CSV Template (Messenger)")
+                                }
+                                OutlinedButton(
+                                    onClick = { showAddSectionDialog = true },
+                                    modifier = Modifier.testTag("add_section_button")
+                                ) {
+                                    Icon(Icons.Default.Class, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add Grade & Section")
+                                }
                             }
                         }
-                        FilterChip(
-                            selected = selectedSectionFilter == sec,
-                            onClick = { selectedSectionFilter = sec },
-                            label = {
-                                Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)")
-                            }
-                        )
                     }
                 }
-
-                if (filteredLearners.isEmpty()) {
-                    EmptyStateCard(
-                        icon = Icons.Default.Groups,
-                        title = "No Learners Found",
-                        message = "Add learners individually with the + button, add Grade & Section classes, or import your class roster from CSV/Excel.",
-                        actionLabel = "Add Learner",
-                        onAction = { showAddDialog = true }
+                item {
+                    SectionHeader(
+                        title = "Configured Grade & Sections ($sectionCountTotal)",
+                        subtitle = "Tap any section to view and scroll its learners"
                     )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredLearners, key = { it.id }) { learner ->
-                            val seqBadge = uniqueNumberByLearnerId[learner.id] ?: "001"
+                }
+                GradeLevel.entries.forEach { grade ->
+                    val gradeSections = allKnownSectionsByGrade[grade.code].orEmpty()
+                    val gradeCount = learners.count { it.gradeLevelCode == grade.code }
+                    if (gradeSections.isNotEmpty() || gradeCount > 0) {
+                        item(key = "sec_card_${grade.code}") {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    androidx.compose.material3.Surface(
-                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                                        color = NavyPrimary.copy(alpha = 0.12f)
+                                    Text(
+                                        text = "${grade.displayName} • $gradeCount learner(s)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NavyPrimary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(
-                                            text = seqBadge,
-                                            fontFamily = com.example.ui.theme.MonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            color = NavyPrimary,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        )
+                                        gradeSections.forEach { sec ->
+                                            val count = learners.count {
+                                                it.gradeLevelCode == grade.code && it.section.equals(sec, ignoreCase = true)
+                                            }
+                                            FilterChip(
+                                                selected = selectedGradeFilter == grade && selectedSectionFilter.equals(sec, ignoreCase = true),
+                                                onClick = {
+                                                    selectedGradeFilter = grade
+                                                    selectedSectionFilter = sec
+                                                    onSelectSubTab(ClassSubTab.LEARNERS)
+                                                },
+                                                label = { Text("Sec. $sec ($count)") }
+                                            )
+                                        }
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = learner.fullName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        val gName = GradeLevel.fromCode(learner.gradeLevelCode).displayName
-                                        val secPart = if (learner.section.isNotBlank()) " • Sec. ${learner.section}" else " • No Section"
-                                        val idPart = if (learner.learnerNumberId.isNotBlank()) " • ID: ${learner.learnerNumberId}" else ""
-                                        Text(
-                                            text = "$gName$secPart$idPart",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Class Roster (${filteredLearners.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = NavyPrimary
+                            )
+                            Text(
+                                text = "$sectionCountTotal sections • Scroll to browse all learners",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { showAddSectionDialog = true },
+                                modifier = Modifier.testTag("add_section_button")
+                            ) {
+                                Icon(Icons.Default.Class, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Section")
+                            }
+                            Button(
+                                onClick = { showAddDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = SchoolGreen),
+                                modifier = Modifier.testTag("add_learner_fab")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Add Learner", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        label = { Text("Search name, section, or ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedGradeFilter == null,
+                                onClick = { selectedGradeFilter = null; selectedSectionFilter = "All" },
+                                label = { Text("All Grades (${learners.size})") }
+                            )
+                        }
+                        items(GradeLevel.entries) { g ->
+                            val count = learners.count { it.gradeLevelCode == g.code }
+                            FilterChip(
+                                selected = selectedGradeFilter == g,
+                                onClick = { selectedGradeFilter = g; selectedSectionFilter = "All" },
+                                label = { Text(if (count > 0) "${g.displayName} ($count)" else g.displayName) }
+                            )
+                        }
+                    }
+                }
+
+                if (allSectionsForGrade.size > 1) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(allSectionsForGrade) { sec ->
+                                val secCount = if (sec == "All") {
+                                    learners.count { selectedGradeFilter == null || it.gradeLevelCode == selectedGradeFilter!!.code }
+                                } else {
+                                    learners.count {
+                                        (selectedGradeFilter == null || it.gradeLevelCode == selectedGradeFilter!!.code) &&
+                                            it.section.equals(sec, ignoreCase = true)
                                     }
-                                    IconButton(onClick = { editingLearner = learner }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "Edit learner")
+                                }
+                                FilterChip(
+                                    selected = selectedSectionFilter == sec,
+                                    onClick = { selectedSectionFilter = sec },
+                                    label = {
+                                        Text(if (sec == "All") "All Sections ($secCount)" else "Sec. $sec ($secCount)")
                                     }
-                                    IconButton(onClick = { deletingLearner = learner }) {
-                                        Icon(
-                                            Icons.Default.Delete,
-                                            contentDescription = "Delete learner",
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filteredLearners.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            icon = Icons.Default.Groups,
+                            title = "No Learners Found",
+                            message = "Tap Add above or switch to CSV & Sections on the left to import learners in bulk.",
+                            actionLabel = "Add Learner",
+                            onAction = { showAddDialog = true }
+                        )
+                    }
+                } else {
+                    items(filteredLearners, key = { it.id }) { learner ->
+                        val seqBadge = uniqueNumberByLearnerId[learner.id] ?: "001"
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = NavyPrimary.copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                        text = seqBadge,
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NavyPrimary,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = learner.fullName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    val gName = GradeLevel.fromCode(learner.gradeLevelCode).displayName
+                                    val secPart = if (learner.section.isNotBlank()) " • Sec. ${learner.section}" else " • No Section"
+                                    val idPart = if (learner.learnerNumberId.isNotBlank()) " • ID: ${learner.learnerNumberId}" else ""
+                                    Text(
+                                        text = "$gName$secPart$idPart",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { editingLearner = learner }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit learner")
+                                }
+                                IconButton(onClick = { deletingLearner = learner }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete learner",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
                         }

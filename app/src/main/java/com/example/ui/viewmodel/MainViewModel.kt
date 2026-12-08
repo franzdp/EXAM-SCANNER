@@ -20,11 +20,47 @@ import com.example.data.repository.ExamRepository
 import com.example.data.repository.FullBackupPayload
 import com.example.data.repository.SheetGenerationResult
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import java.util.Locale
+
+enum class WorkspaceTab(val title: String) {
+    HOME("Overview"),
+    CLASS("Class"),
+    EXAMS("Exams"),
+    RECORDS("Records"),
+    SETTINGS("Settings")
+}
+
+enum class ClassSubTab(val title: String) {
+    LEARNERS("Learners"),
+    IMPORT_CLASSES("CSV & Sections")
+}
+
+enum class ExamSubTab(val title: String) {
+    WORKSPACE("Workspace"),
+    ANSWER_KEY("Answer Key"),
+    SHEETS("Request Sheets"),
+    ANALYSIS("Item Analysis"),
+    SCORES("Scanned Scores")
+}
+
+enum class RecordsSubTab(val title: String) {
+    BY_SUBJECT("By Subject"),
+    COMBINED("Combined"),
+    EXPORT("Export")
+}
+
+enum class SettingsSubTab(val title: String) {
+    SCHOOL("School"),
+    OMR("OMR & Defaults"),
+    SUBJECTS("Subjects"),
+    BACKUP("Backup & Data")
+}
 
 data class DashboardStats(
     val totalExams: Int = 0,
@@ -35,6 +71,65 @@ data class DashboardStats(
 )
 
 class MainViewModel(val repository: ExamRepository) : ViewModel() {
+
+    private val _activeTab = MutableStateFlow(WorkspaceTab.HOME)
+    val activeTab: StateFlow<WorkspaceTab> = _activeTab.asStateFlow()
+
+    private val _classSubTab = MutableStateFlow(ClassSubTab.LEARNERS)
+    val classSubTab: StateFlow<ClassSubTab> = _classSubTab.asStateFlow()
+
+    private val _examSubTab = MutableStateFlow(ExamSubTab.WORKSPACE)
+    val examSubTab: StateFlow<ExamSubTab> = _examSubTab.asStateFlow()
+
+    private val _recordsSubTab = MutableStateFlow(RecordsSubTab.BY_SUBJECT)
+    val recordsSubTab: StateFlow<RecordsSubTab> = _recordsSubTab.asStateFlow()
+
+    private val _settingsSubTab = MutableStateFlow(SettingsSubTab.SCHOOL)
+    val settingsSubTab: StateFlow<SettingsSubTab> = _settingsSubTab.asStateFlow()
+
+    private val _selectedExamId = MutableStateFlow<Long?>(null)
+    val selectedExamId: StateFlow<Long?> = _selectedExamId.asStateFlow()
+
+    private val _isSidebarVisible = MutableStateFlow(true)
+    val isSidebarVisible: StateFlow<Boolean> = _isSidebarVisible.asStateFlow()
+
+    fun toggleSidebar() {
+        _isSidebarVisible.value = !_isSidebarVisible.value
+    }
+
+    fun setSidebarVisible(visible: Boolean) {
+        _isSidebarVisible.value = visible
+    }
+
+    fun selectTab(tab: WorkspaceTab) {
+        _activeTab.value = tab
+    }
+
+    fun selectClassSubTab(subTab: ClassSubTab) {
+        _activeTab.value = WorkspaceTab.CLASS
+        _classSubTab.value = subTab
+    }
+
+    fun selectExam(examId: Long?, subTab: ExamSubTab = ExamSubTab.WORKSPACE) {
+        _activeTab.value = WorkspaceTab.EXAMS
+        _selectedExamId.value = examId
+        _examSubTab.value = subTab
+    }
+
+    fun selectExamSubTab(subTab: ExamSubTab) {
+        _activeTab.value = WorkspaceTab.EXAMS
+        _examSubTab.value = subTab
+    }
+
+    fun selectRecordsSubTab(subTab: RecordsSubTab) {
+        _activeTab.value = WorkspaceTab.RECORDS
+        _recordsSubTab.value = subTab
+    }
+
+    fun selectSettingsSubTab(subTab: SettingsSubTab) {
+        _activeTab.value = WorkspaceTab.SETTINGS
+        _settingsSubTab.value = subTab
+    }
 
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -228,10 +323,11 @@ class MainViewModel(val repository: ExamRepository) : ViewModel() {
 
     suspend fun updateSettings(newSettings: AppSettings) = repository.updateSettings(newSettings)
 
-    suspend fun exportBackupJson(): String = repository.exportFullBackupJson()
+    suspend fun exportBackupJson(schoolLogoBase64: String = ""): String =
+        repository.exportFullBackupJson(schoolLogoBase64 = schoolLogoBase64)
 
-    suspend fun restoreBackupJson(rawJson: String): Result<FullBackupPayload> =
-        repository.restoreFromBackupJson(rawJson)
+    suspend fun restoreBackupJson(rawJson: String, restoredLogoPath: String? = null): Result<FullBackupPayload> =
+        repository.restoreFromBackupJson(rawJson = rawJson, restoredLogoPath = restoredLogoPath)
 
     suspend fun clearAllData() = repository.clearAllData()
 
