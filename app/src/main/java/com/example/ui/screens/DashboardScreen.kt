@@ -120,7 +120,7 @@ fun DashboardOverviewPane(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 900.dp),
-            contentPadding = PaddingValues(bottom = 92.dp),
+            contentPadding = PaddingValues(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Extended Professional Hero School Header Banner (no duplicate Settings icon)

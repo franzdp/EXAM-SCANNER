@@ -264,7 +264,7 @@ fun SettingsBackupPane(
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (activeSubTab == SettingsSubTab.SCHOOL) {

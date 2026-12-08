@@ -227,8 +227,12 @@ fun MainWorkspaceScreen(
             val isWideScreen = maxWidth >= 600.dp
             val sidebarWidth = if (isWideScreen) 196.dp else 118.dp
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                Row(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                     // Collapsible Left Side Navigation Column: All Tabs & Sub-Tabs Listed Clearly
                     AnimatedVisibility(
                         visible = isSidebarVisible,
@@ -246,7 +250,7 @@ fun MainWorkspaceScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(top = 8.dp, bottom = 92.dp),
+                                .padding(top = 8.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
@@ -501,66 +505,67 @@ fun MainWorkspaceScreen(
                     }
                 }
 
-                // Bottom Phone-Style Shortcut Dock (using the 4 square-tab icons)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                // Bottom Phone-Style Shortcut Dock (sits cleanly below content so nothing is covered)
+                Surface(
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PhoneDockShortcutItem(
-                                label = "Class",
-                                icon = Icons.Default.Groups,
-                                accentColor = SchoolGreen,
-                                selected = activeTab == WorkspaceTab.CLASS,
-                                testTag = "dock_shortcut_class",
-                                onClick = { viewModel.selectTab(WorkspaceTab.CLASS) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            PhoneDockShortcutItem(
-                                label = "Exams",
-                                icon = Icons.Default.Description,
-                                accentColor = NavyPrimary,
-                                selected = activeTab == WorkspaceTab.EXAMS,
-                                testTag = "dock_shortcut_exams",
-                                onClick = { viewModel.selectTab(WorkspaceTab.EXAMS) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            PhoneDockShortcutItem(
-                                label = "Scan",
-                                icon = Icons.Default.QrCodeScanner,
-                                accentColor = AccentAmber,
-                                selected = false,
-                                testTag = "dock_shortcut_scan",
-                                onClick = { onGoScanner(activeExam?.id ?: -1L) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            PhoneDockShortcutItem(
-                                label = "Records",
-                                icon = Icons.Default.MenuBook,
-                                accentColor = NavyPrimary,
-                                selected = activeTab == WorkspaceTab.RECORDS,
-                                testTag = "dock_shortcut_records",
-                                onClick = { viewModel.selectTab(WorkspaceTab.RECORDS) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        PhoneDockShortcutItem(
+                            label = "Menu",
+                            icon = Icons.Default.Home,
+                            accentColor = NavyPrimary,
+                            selected = activeTab == WorkspaceTab.HOME,
+                            testTag = "dock_shortcut_menu",
+                            onClick = { viewModel.selectTab(WorkspaceTab.HOME) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        PhoneDockShortcutItem(
+                            label = "Class",
+                            icon = Icons.Default.Groups,
+                            accentColor = SchoolGreen,
+                            selected = activeTab == WorkspaceTab.CLASS,
+                            testTag = "dock_shortcut_class",
+                            onClick = { viewModel.selectTab(WorkspaceTab.CLASS) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        PhoneDockShortcutItem(
+                            label = "Exams",
+                            icon = Icons.Default.Description,
+                            accentColor = NavyPrimary,
+                            selected = activeTab == WorkspaceTab.EXAMS,
+                            testTag = "dock_shortcut_exams",
+                            onClick = { viewModel.selectTab(WorkspaceTab.EXAMS) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        PhoneDockShortcutItem(
+                            label = "Scan",
+                            icon = Icons.Default.QrCodeScanner,
+                            accentColor = AccentAmber,
+                            selected = false,
+                            testTag = "dock_shortcut_scan",
+                            onClick = { onGoScanner(activeExam?.id ?: -1L) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        PhoneDockShortcutItem(
+                            label = "Records",
+                            icon = Icons.Default.MenuBook,
+                            accentColor = NavyPrimary,
+                            selected = activeTab == WorkspaceTab.RECORDS,
+                            testTag = "dock_shortcut_records",
+                            onClick = { viewModel.selectTab(WorkspaceTab.RECORDS) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -789,14 +794,14 @@ private fun PhoneDockShortcutItem(
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
-            .padding(vertical = 3.dp, horizontal = 4.dp),
+            .padding(vertical = 3.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         // Phone launcher style rounded square icon tile matching square-tab icons
         Surface(
-            modifier = Modifier.size(38.dp),
-            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.size(36.dp),
+            shape = RoundedCornerShape(11.dp),
             color = if (selected) accentColor else accentColor.copy(alpha = 0.14f),
             shadowElevation = if (selected) 3.dp else 0.dp
         ) {
@@ -805,7 +810,7 @@ private fun PhoneDockShortcutItem(
                     imageVector = icon,
                     contentDescription = label,
                     tint = if (selected) Color.White else accentColor,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

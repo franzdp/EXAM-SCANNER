@@ -241,7 +241,7 @@ fun ExamManagementPane(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 840.dp),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 36.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
@@ -526,7 +526,7 @@ private fun ExamDetailView(
         modifier = Modifier
             .fillMaxSize()
             .widthIn(max = 840.dp),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Exam Summary Header Card (always visible at top of active exam)

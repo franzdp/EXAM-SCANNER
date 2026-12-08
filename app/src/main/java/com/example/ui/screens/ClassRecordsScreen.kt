@@ -343,7 +343,7 @@ fun ClassRecordsPane(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 860.dp),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 84.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
                 // Class & Subject Filters Card
